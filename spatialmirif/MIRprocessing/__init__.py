@@ -6,9 +6,11 @@ from .BaselineCorrection import BaselineCorrection
 from .Smoothing import SpectralSmoothing
 from .IntensityTransformation import IntensityTransformation
 from .ImageSmoothing import ImageSmoothing
+from .SpectralRatioImaging import SpectralRatioImaging
 
 __all__ = [
     "SpectrumNormalization", "ImageNormalization", "SpectralPooling",
     "SpectralSelection", "BaselineCorrection", "SpectralSmoothing",
-    "IntensityTransformation", "ImageSmoothing",
+    "IntensityTransformation", "ImageSmoothing", "SpectralRatioImaging",
 ]
+
