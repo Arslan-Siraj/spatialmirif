@@ -201,3 +201,28 @@ def test_external_reference_without_source_geometry(tmp_path):
     imager = SpectralRatioImaging(path, tmp_path/'aligned', reference_nrrd=reference)
     result = imager.GenerateRatioImage(1626, 1466, dpi=50, figure_width=2)
     assert sitk.ReadImage(result['nrrd']).GetOrigin() == ref.GetOrigin()
+
+
+def test_no_external_mask_api():
+    import inspect
+    assert "mask_nrrd" not in inspect.signature(SpectralRatioImaging).parameters
+    assert not hasattr(SpectralRatioImaging, "SetTissueMask")
+    assert not hasattr(SpectralRatioImaging, "GetTissueMask")
+
+
+def test_full_section_max_before_mask(dataset, tmp_path):
+    source, reference, ref = dataset
+    # The largest mean numerator is outside the reader mask.
+    root = zarr.open_group(str(source), mode='r+')
+    root['hypercube'][0, 2, 1:4] = [30, 30, 30]
+    # One denominator equals the full-section max, so its ratio is invalid.
+    root['hypercube'][1, 0, 4] = 30
+    imager = SpectralRatioImaging(source, tmp_path/'offset', reference)
+    result = imager.GenerateRatioImage((1626, 1634), 1466,
+        offset_mode='numerator_max', median_half_width=.1, dpi=50, figure_width=2)
+    arr = sitk.GetArrayFromImage(sitk.ReadImage(result['nrrd']))
+    assert result['metadata']['full_section_numerator_max'] == 30
+    assert result['metadata']['offset'] == -30
+    assert np.isnan(arr[0, 2]) and np.isnan(arr[1, 0]) and np.isnan(arr[0, 1])
+    np.testing.assert_allclose(arr[2, 2], (6-30)/(2-30), rtol=1e-6)
+    assert result['contrast']['display_vmax'] - result['contrast']['display_vmin'] == pytest.approx(.2)

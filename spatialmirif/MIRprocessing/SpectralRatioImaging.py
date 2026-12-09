@@ -58,8 +58,8 @@ def _tag(band):
 def _safe_ratio(numerator, denominator, epsilon=1e-8, offset=0.0):
     import dask.array as da
     epsilon, offset = float(epsilon), float(offset)
-    if not np.isfinite(epsilon) or epsilon <= 0 or not np.isfinite(offset):
-        raise ValueError("epsilon must be positive and offset finite")
+    if not np.isfinite(epsilon) or epsilon < 0 or not np.isfinite(offset):
+        raise ValueError("epsilon must be nonnegative and offset finite")
     n, d = numerator + offset, denominator + offset
     valid = da.isfinite(n) & da.isfinite(d) & (da.fabs(d) > epsilon)
     # Avoid evaluating division by zero even in masked locations.
@@ -335,14 +335,34 @@ class SpectralRatioImaging:
         return self._export(name, image, {"operation": "band_mean", "band": selected}, use_tissue_mask=use_tissue_mask, **display)
 
     def GenerateRatioImage(self, numerator, denominator, *, name=None,
-                           epsilon=1e-8, offset=0.0, max_distance_cm1=None, **display):
-        """Export (mean(numerator)+offset)/(mean(denominator)+offset)."""
+                           epsilon=None, offset=0.0, offset_mode="constant",
+                           max_distance_cm1=None, **display):
+        """Export (mean(numerator)+offset)/(mean(denominator)+offset).
+
+        offset_mode="numerator_max" reproduces the original raw-section
+        method: subtract the full, unmasked numerator maximum from both bands.
+        Nonfinite full-section maxima raise rather than silently ignoring pixels.
+        Default epsilon is zero in this mode and 1e-8 for constant offsets.
+        """
         n, ns = self._band(numerator, max_distance_cm1)
         d, ds = self._band(denominator, max_distance_cm1)
-        name = name or f"Ratio_{_tag(ns['requested_cm_1'])}_over_{_tag(ds['requested_cm_1'])}"
+        if offset_mode not in ("constant", "numerator_max"):
+            raise ValueError("offset_mode must be constant or numerator_max")
+        section_max = None
+        if offset_mode == "numerator_max":
+            if float(offset) != 0.0:
+                raise ValueError("Do not supply an explicit offset with numerator_max")
+            section_max = float(n.max().compute())
+            if not np.isfinite(section_max):
+                raise ValueError("Full-section numerator maximum is not finite")
+            offset = -section_max
+        epsilon = (0.0 if offset_mode == "numerator_max" else 1e-8) if epsilon is None else float(epsilon)
+        prefix = "Raw_offset_ratio" if offset_mode == "numerator_max" else "Ratio"
+        name = name or f"{prefix}_{_tag(ns['requested_cm_1'])}_over_{_tag(ds['requested_cm_1'])}"
         return self._export(name, _safe_ratio(n, d, epsilon, offset), {
             "operation": "ratio", "numerator": ns, "denominator": ds,
             "epsilon": float(epsilon), "offset": float(offset),
+            "offset_mode": offset_mode, "full_section_numerator_max": section_max,
             "formula": "(mean(numerator)+offset)/(mean(denominator)+offset)",
         }, **display)
 
@@ -375,7 +395,7 @@ class SpectralRatioImaging:
 
     def _export(self, name, image, metadata, *, vmin=None, vmax=None, gamma=1.0,
                 percentiles=(2, 98), cmap="gray", background="#b5b5b5", dpi=600,
-                figure_width=8.0, use_tissue_mask=True):
+                figure_width=8.0, use_tissue_mask=True, median_half_width=None):
         import dask.array as da
         import SimpleITK as sitk
         from spatialdata.models import Image2DModel, Image3DModel
@@ -394,7 +414,19 @@ class SpectralRatioImaging:
         finite = da.isfinite(image) & (da.fabs(image) <= np.finfo(np.float32).max)
         mask = self.valid if not use_tissue_mask or self.tissue_mask is None else self.valid & self.tissue_mask
         array = da.where(mask & finite, image, np.nan).astype(np.float32).compute()
+        if median_half_width is not None:
+            if vmin is not None or vmax is not None:
+                raise ValueError("median_half_width cannot be combined with manual limits")
+            half = float(median_half_width)
+            if not np.isfinite(half) or half <= 0:
+                raise ValueError("median_half_width must be positive and finite")
+            values = array[np.isfinite(array)]
+            if not values.size:
+                raise ValueError("No valid finite pixels available for display/QC")
+            center = float(np.median(values))
+            vmin, vmax = center - half, center + half
         qc = _contrast(array, vmin, vmax, gamma, percentiles)
+        qc["median_half_width"] = None if median_half_width is None else float(median_half_width)
         ref = self.reference
         if ref.GetDimension() == 3:
             data = array[np.newaxis, :, :]
