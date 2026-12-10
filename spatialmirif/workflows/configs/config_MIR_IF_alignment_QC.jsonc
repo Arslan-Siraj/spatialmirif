@@ -1,0 +1,96 @@
+// MIRIFAlignmentQCWorkflow | MIR-IF alignment quality control
+// ===========================================================
+// Assess and optionally refine supplied IF-to-MIR registration; not biological plaque segmentation.
+// Outputs: final IF intensity and mask on MIR grid, optional refined images on the original grid, QC
+// metrics/figures, output_manifest.json, run_status.json and provenance.
+// IFPositivePlaqueDetection uses the intended refined IF intensity image; consult output_manifest.json because
+// optional refinement outputs may not exist.
+//
+// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
+// Do not pass .jsonc directly to the existing strict JSON loaders.
+// PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
+
+{
+  // Configuration schema version, not package version. Keep 1 for the current workflows.
+  "$schema_version": 1,
+
+  // Unique section identifier, also used in output names and manifest checks. Use letters,
+  // digits, underscores or hyphens; replace example with your section ID.
+  "sample_name": "example",
+
+  // Input file locations and destination directory. Relative paths in the public templates are
+  // examples; verify the paths before running. Absolute paths are safest for private runs.
+  "paths": {
+    // Brightfield reference image (NRRD), used for alignment context and QC.
+    "brightfield": "./example/brightfield.nrrd",
+    // Already aligned MIR reference image (NRRD), defining the target MIR grid.
+    "mir_aligned": "./example/MIR_reference.nrrd",
+    // Previously aligned IF intensity image (NRRD), to assess and optionally refine relative to
+    // MIR.
+    "if_aligned": "./example/IF_aligned.nrrd",
+    // Previously aligned IF plaque/mask image (NRRD), used for QC and projection onto MIR grid.
+    "mask_aligned": "./example/IF_mask_aligned.nrrd",
+    // Destination for this workflow's output files, reports and figures. Use a separate directory
+    // for each run or parameter set.
+    "output_dir": "./example/workflow1_alignment"
+  },
+
+  // Scientific and diagnostic parameters for this workflow. Change only settings that are
+  // appropriate for the sample and measurement geometry.
+  "parameters": {
+    // Physical radius in micrometres for plaque-centred QC views. Also sets geometry-derived shift
+    // limits when those limits are null; not a plaque acceptance threshold.
+    "plaque_radius_um": 40.0,
+    // Number of plaque-centred QC examples to display/export; 0 disables those examples.
+    "plaque_zoom_count": 12,
+    // Selection of QC examples: largest, random or mixed.
+    "plaque_zoom_selection": "random",
+    // Random seed for reproducible random/mixed QC example selection; null permits unseeded
+    // selection.
+    "plaque_zoom_seed": 20,
+    // Enable automatic alignment refinement when QC permits. False assesses the supplied alignment
+    // without applying automatic refinement.
+    "auto_refine": true,
+    // Maximum allowed gross shift (micrometres) in the initial registration assessment; null means
+    // twice plaque_radius_um.
+    "gross_max_shift_um": 120.0,
+    // Maximum allowed gross rotation (degrees) in the initial assessment.
+    "gross_max_rotation_deg": 1.5,
+    // Minimum gradient normalized cross-correlation score required by alignment QC.
+    "min_gradient_ncc": 0.1,
+    // Minimum edge Dice overlap score required by alignment QC.
+    "min_edge_dice": 0.4,
+    // Maximum allowed direct refinement translation in micrometres; null means plaque_radius_um.
+    "direct_max_shift_um": 50.0,
+    // Maximum allowed direct refinement rotation in degrees.
+    "direct_max_rotation_deg": 0.25,
+    // Minimum alignment score improvement needed to accept a refinement.
+    "min_score_gain": 0.003,
+    // Minimum additional score improvement needed to prefer rotation over a translation-only
+    // solution.
+    "rotation_min_extra_gain": 0.003,
+    // Maximum acceptable residual shift after alignment, in micrometres.
+    "post_max_residual_shift_um": 15.0,
+    // Maximum acceptable residual rotation after alignment, in degrees.
+    "post_max_rotation_deg": 0.25,
+    // Threshold on remaining potential score improvement in the post-alignment QC check.
+    "post_max_score_gain": 0.003,
+    // Write generated diagnostic figures to disk. False disables figure saving (MIRHyperspectralDataset also
+    // skips its optional figure analyses).
+    "save_figures": true,
+    // Display generated figures interactively where supported; normally false on headless servers.
+    "show_figures": false
+  },
+
+  // Execution, export and review controls; these do not all affect the numerical algorithms.
+  "output_options": {
+    // Run identifier for logging/provenance; use letters, digits, underscores or hyphens. Does not
+    // select a sample or change numerical results.
+    "run_label": "run-test-alignment-qc",
+    // If true, compute input file SHA-256 checksums for provenance. May add considerable file I/O.
+    "hash_inputs": false,
+    // Allow replacement of previous workflow outputs. False protects existing results; the runner
+    // may skip a successful run. True may rerun and replace results.
+    "overwrite_existing": false
+  }
+}

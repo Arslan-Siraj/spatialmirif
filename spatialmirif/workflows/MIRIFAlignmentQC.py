@@ -88,7 +88,8 @@ def _resolve_path(value: str, config_dir: Path) -> Path:
 def read_config(path: str | Path) -> dict:
     """Load strict versioned JSON; preserve defaults for optional backend settings."""
     config_path = Path(path).expanduser().resolve()
-    data = json.loads(config_path.read_text(encoding="utf-8"))
+    from spatialmirif.workflows.config_io import load_config
+    data = load_config(config_path)
     if not isinstance(data, dict):
         raise ValueError("Configuration must be one JSON object")
     unknown = set(data) - CONFIG_KEYS
@@ -322,7 +323,8 @@ def run_from_config(config_json: str | Path, *, config: dict | None = None) -> d
             "or explicitly set output_options.overwrite_existing=true."
         )
     root.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(config_path, root / "configuration_requested.json")
+    requested = root / ("configuration_requested" + config_path.suffix.lower())
+    shutil.copy2(config_path, requested)
     _json_write(root / "configuration_effective.json", config)
     log = _logger(root)
     now = datetime.now(timezone.utc).isoformat()
@@ -348,7 +350,7 @@ def run_from_config(config_json: str | Path, *, config: dict | None = None) -> d
                 record["sha256"] = _file_sha256(path)
             metadata[key] = record
         provenance = {"inputs": metadata,
-                      "requested_configuration_sha256": _file_sha256(root / "configuration_requested.json"),
+                      "requested_configuration_sha256": _file_sha256(requested),
                       "python_version": sys.version, "platform": platform.platform(),
                       "workflow_file": str(Path(__file__).resolve())}
         # Delayed import: --help and --check-inputs work without SimpleITK.

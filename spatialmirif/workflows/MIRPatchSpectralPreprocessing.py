@@ -144,7 +144,8 @@ def _method(spec, registry, name):
 
 def read_config(path):
     path = Path(path).expanduser().resolve()
-    supplied = json.loads(path.read_text(encoding='utf-8'))
+    from spatialmirif.workflows.config_io import load_config
+    supplied = load_config(path)
     unknown = set(supplied) - {'$schema_version', 'sample_name', 'paths', *DEFAULTS}
     if unknown or supplied.get('$schema_version', 1) != 1:
         raise ValueError(f'Unknown configuration fields or schema version: {unknown}')

@@ -523,7 +523,8 @@ CATEGORIES={'tissue_edge','elongated','irregular_shape','dotted_chain_pattern','
 def read_config(config_path):
     path=Path(config_path).expanduser()
     if not path.is_file():raise FileNotFoundError(f'Config JSON not found: {path}')
-    config=json.loads(path.read_text(encoding='utf-8'))
+    from spatialmirif.workflows.config_io import load_config
+    config=load_config(path)
     if not isinstance(config,dict):raise TypeError('Top-level JSON must be an object')
     if set(config)!={'$schema_version','sample_name','paths','parameters','output_options'}:
         raise ValueError('Expected JSON sections: $schema_version, sample_name, paths, parameters, output_options')
@@ -650,8 +651,8 @@ def run_section(config_file, *,config=None):
     run_root=_prepare_flat_output_root(
         inputs['output_root'],
         overwrite_existing=config['output_options'].get('overwrite_existing',False))
-    requested=run_root/'configuration_requested.json'
-    shutil.copy2(config_file,requested)  # preserve user-specified JSON byte-for-byte
+    requested=run_root/('configuration_requested'+Path(config_file).suffix.lower())
+    shutil.copy2(config_file,requested)  # preserve user-specified configuration byte-for-byte
     _write_json(run_root/'configuration_effective.json',config)
 
     log=logging.getLogger('spatialmirif.single_section')

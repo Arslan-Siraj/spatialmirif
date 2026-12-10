@@ -105,7 +105,8 @@ def _resolve_path(value, config_dir):
 def read_config(config_json):
     """Read strict JSON, with explicit defaults recorded in effective settings."""
     path = Path(config_json).expanduser().resolve()
-    data = json.loads(path.read_text(encoding='utf-8'))
+    from spatialmirif.workflows.config_io import load_config
+    data = load_config(path)
     if not isinstance(data, dict) or set(data) != {
         '$schema_version', 'sample_name', 'paths', 'parameters', 'output_options'
     }:
@@ -243,7 +244,7 @@ def run_section(config_json, *, config=None):
                               'Back up/delete those results, choose another path, or set '
                               'output_options.overwrite_existing=true explicitly.')
     root.mkdir(parents=True, exist_ok=True)
-    requested = root / 'configuration_requested.json'
+    requested = root / ('configuration_requested' + Path(config_json).suffix.lower())
     if Path(config_json).resolve() != requested.resolve():
         shutil.copy2(config_json, requested)
     _write_json(root / 'configuration_effective.json', config)

@@ -1,0 +1,299 @@
+// IFPositivePlaqueDetection | IF-positive plaque detection
+// ========================================================
+// Detect and curate IF-positive candidates, preserve original IDs and protect possible plaque regions.
+// Outputs: FINAL_positive_plaques/<sample>_IF_positive_plaques_original_IDs.nrrd, excluded original
+// IDs, all-candidate audit CSV, binary mask, 15_negative_protection masks and review figures.
+// MIRPatchDataset uses accepted/excluded IDs, the audit CSV and tissue/protection masks.
+//
+// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
+// Do not pass .jsonc directly to the existing strict JSON loaders.
+// PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
+
+{
+  // Configuration schema version, not package version. Keep 1 for the current workflows.
+  "$schema_version": 1,
+
+  // Unique section identifier, also used in output names and manifest checks. Use letters,
+  // digits, underscores or hyphens; replace example with your section ID.
+  "sample_name": "example",
+
+  // Input file locations and destination directory. Relative paths in the public templates are
+  // examples; verify the paths before running. Absolute paths are safest for private runs.
+  // IFPositivePlaqueDetection resolves relative paths against the working directory, unlike the other workflows.
+  // Use absolute paths or launch from the configs directory.
+  "paths": {
+    // IF intensity NRRD from alignment/refinement (MIRIFAlignmentQCWorkflow); retain the intended IF sampling
+    // grid and verify its physical spacing.
+    "if_image": "./example/workflow1_alignment/example_qc_alignment_IF_refined_to_MIR.nrrd",
+    // Aligned MIR reference NRRD path recorded for reference; the current IF detection workflow
+    // does not read MIR voxel values.
+    "mir_image": "./example/MIR_reference.nrrd",
+    // Destination for this workflow's output files, reports and figures. Use a separate directory
+    // for each run or parameter set.
+    "output_dir": "./example/workflow2_IF_plaques",
+    // Manual tissue-addition polygon raster image, used if manual additions are enabled.
+    "tissue_addition_png": "./example/annotations/tissue_additions.png",
+    // Metadata accompanying the tissue-addition PNG; records annotation geometry and provenance.
+    "tissue_addition_metadata_json": "./example/annotations/tissue_additions.json",
+    // Manual spatial-exclusion raster image, used to remove artefacts or invalid regions.
+    "exclusion_png": "./example/annotations/exclusions.png",
+    // Metadata accompanying the manual exclusion PNG; used to validate annotation
+    // geometry/provenance.
+    "exclusion_metadata_json": "./example/annotations/exclusions.json"
+  },
+
+  // Scientific and diagnostic parameters for this workflow. Change only settings that are
+  // appropriate for the sample and measurement geometry.
+  "parameters": {
+    // Use manually annotated additions to supplement automatic tissue detection.
+    "USE_MANUAL_TISSUE_POLYGON": true,
+    // Request a new manual tissue-addition annotation; clear paths.tissue_addition_png (null) and
+    // enable the interactive editor. Cannot redraw an external PNG in place.
+    "REDRAW_TISSUE_POLYGON": false,
+    // Apply manually delineated excluded regions to analysis tissue and Triangle-positive mask.
+    "USE_MANUAL_SPATIAL_EXCLUSIONS": true,
+    // Request new manual exclusion annotations; clear paths.exclusion_png (null) and enable the
+    // interactive editor. Cannot redraw an external PNG in place.
+    "REDRAW_EXCLUSIONS": false,
+    // Expand manual exclusions by this physical distance (micrometres); 0 means no extra buffer.
+    "EXCLUSION_BUFFER_UM": 0.0,
+    // Permit reuse of exclusion annotations without enforcing the recorded metadata checks. True
+    // bypasses a provenance safeguard; verify geometry yourself.
+    "IGNORE_MANUAL_EXCLUSION_METADATA": true,
+    // Permit reuse of tissue-addition annotations without enforcing the recorded metadata checks.
+    // Verify geometry yourself if true.
+    "IGNORE_MANUAL_POLYGON_METADATA": true,
+    // Enable exclusion rule for candidates near the analysis-tissue edge.
+    "QC_TISSUE_EDGE": false,
+    // Enable elongated-shape QC exclusion rule.
+    "QC_ELONGATED": true,
+    // Enable irregular-shape QC exclusion rule.
+    "QC_IRREGULAR_SHAPE": true,
+    // Enable exclusion of candidates flagged as a dotted-chain artefact.
+    "QC_DOTTED_CHAIN": true,
+    // Enable equivalent-radius QC limits (QC_MIN_RADIUS_UM and QC_MAX_RADIUS_UM), separate from LoG
+    // detection radii.
+    "QC_SIZE": true,
+    // Enable local-contrast QC exclusion rule.
+    "QC_LOCAL_CONTRAST": true,
+    // Lower permitted equivalent circular radius in micrometres when size QC is enabled.
+    "QC_MIN_RADIUS_UM": 6.0,
+    // Upper permitted equivalent circular radius in micrometres when size QC is enabled.
+    "QC_MAX_RADIUS_UM": 50.0,
+    // Minimum local-contrast score required by the contrast QC rule; dimensionless, not a raw
+    // intensity threshold.
+    "QC_MIN_LOCAL_CONTRAST": 0.5,
+    // Gaussian smoothing sigma in IF pixels for tissue preprocessing.
+    "TISSUE_GAUSSIAN_SIGMA": 2,
+    // Intensity threshold applied to the preprocessed IF tissue image, in that image's intensity
+    // units.
+    "TISSUE_THRESHOLD": 3,
+    // Minimum tissue component size used for small-object removal, in IF pixels (area).
+    "TISSUE_MIN_SIZE": 5000,
+    // Morphological closing radius in IF pixels; connects small gaps in the tissue mask.
+    "TISSUE_CLOSING_RADIUS": 60,
+    // Area threshold in IF pixels for filling small holes in tissue.
+    "TISSUE_HOLE_AREA": 5000,
+    // Restrict the analysis region to the largest connected tissue component when true.
+    "KEEP_LARGEST_TISSUE_COMPONENT": true,
+    // Physical margin in micrometres removed from the tissue boundary when defining the analysis
+    // region.
+    "TISSUE_EDGE_MARGIN_UM": 50.0,
+    // Fixed IF intensity threshold used in threshold comparison; not the final Triangle-guided
+    // detection threshold.
+    "FIXED_THRESHOLD": 20,
+    // Factor defining the low hysteresis threshold relative to its high threshold in threshold
+    // comparison.
+    "HYSTERESIS_LOW_FACTOR": 0.6,
+    // Multiplier applied to the automatically estimated Triangle threshold for the Triangle-
+    // positive mask.
+    "TRIANGLE_THRESHOLD_FACTOR": 1.0,
+    // Minimum physical blob radius (micrometres) explored by LoG detection, not the final size-QC
+    // cutoff.
+    "MIN_RADIUS_UM": 5.0,
+    // Maximum physical blob radius (micrometres) explored by LoG detection.
+    "MAX_RADIUS_UM": 40.0,
+    // Number of scale/sigma values searched by Laplacian-of-Gaussian detection.
+    "LOG_NUM_SIGMA": 20,
+    // Relative LoG response threshold for accepting candidate blobs.
+    "LOG_THRESHOLD_REL": 0.15,
+    // Maximum allowed fractional overlap in LoG blob detection before overlapping detections are
+    // suppressed.
+    "LOG_OVERLAP": 0.5,
+    // Use logarithmic spacing between LoG scales rather than linear spacing.
+    "LOG_SCALE": true,
+    // Factor converting Gaussian sigma into an estimated blob radius; sqrt(2) is the conventional
+    // 2D value.
+    "LOG_RADIUS_FACTOR": 1.4142135623730951,
+    // Minimum overlap fraction required for selecting a complete Triangle component using a LoG
+    // blob.
+    "MIN_COMPONENT_OVERLAP": 0.3,
+    // Physical distance threshold in micrometres for flagging tissue-edge candidates.
+    "EDGE_REVIEW_UM": 50.0,
+    // Eccentricity threshold for elongated-shape QC; values approach 1 for highly elongated
+    // regions.
+    "ECCENTRICITY_REVIEW": 0.95,
+    // Low circularity threshold for irregular-shape QC; circularity approaches 1 for a circle.
+    "CIRCULARITY_REVIEW": 0.2,
+    // Minimum candidate area (IF pixels) for shape-based QC measurements/rules.
+    "MIN_SHAPE_PIXELS": 8,
+    // Maximum candidate area (IF pixels) considered a small dot in dotted-chain detection.
+    "MAX_SMALL_AREA_PX": 3,
+    // Maximum neighbour distance in micrometres for grouping small dots.
+    "NEIGHBOR_DISTANCE_UM": 30.0,
+    // Minimum number of dots required to form a candidate dotted chain.
+    "MIN_DOTS_IN_CHAIN": 3,
+    // Minimum elongation/linearity ratio for classifying a group as a dotted chain.
+    "MIN_LINE_RATIO": 3.0,
+    // Inner distance from the candidate used to define the local background annulus, in
+    // micrometres.
+    "BACKGROUND_INNER_UM": 10.0,
+    // Outer distance of the local background annulus, in micrometres; must exceed the inner
+    // distance.
+    "BACKGROUND_OUTER_UM": 30.0,
+    // Minimum number of usable background pixels for a local contrast measurement.
+    "MIN_BACKGROUND_PIXELS": 20,
+    // Small positive numerical safeguard in local-contrast calculation, avoiding unstable division.
+    "BACKGROUND_EPSILON": 1e-06,
+    // Enable individual candidate contrast-review image export, subject to the category switches
+    // below.
+    "EXPORT_INDIVIDUAL_IMAGES": true,
+    // Export individual contrast-review images for candidates with low local contrast.
+    "SAVE_LOW_CONTRAST_IMAGES": true,
+    // Export individual review images when local contrast cannot be measured reliably.
+    "SAVE_UNAVAILABLE_CONTRAST_IMAGES": true,
+    // Export individual review images for candidates passing local contrast QC.
+    "SAVE_CONTRAST_PASS_IMAGES": false,
+    // Save an aggregate contrast-comparison gallery (also enabled by
+    // EXPORT_CONTRAST_COMPARISON_GALLERY).
+    "SAVE_CONTRAST_COMPARISON": false,
+    // Maximum example count per group for review galleries/illustrations.
+    "EXAMPLES_PER_GROUP": 12,
+    // Extra IF pixel padding around the candidate in individual contrast crops.
+    "CROP_PADDING_PX": 45,
+    // Minimum side length of individual contrast-review crops, in IF pixels.
+    "MIN_CROP_SIZE_PX": 130,
+    // Resolution (dots per inch) for contrast-review image export.
+    "CONTRAST_REVIEW_DPI": 110,
+    // Reuse previously exported contrast-review images if present; false permits regenerating them.
+    "CONTRAST_SKIP_EXISTING_IMAGES": true,
+    // Extra context padding in IF pixels around candidate review crops.
+    "CONTEXT_CROP_PADDING_PX": 150,
+    // Minimum context crop side length, in IF pixels.
+    "CONTEXT_MIN_CROP_SIZE_PX": 350,
+    // Extra padding in IF pixels around zoomed candidate review crops.
+    "ZOOM_CROP_PADDING_PX": 60,
+    // Minimum zoom crop side length, in IF pixels.
+    "ZOOM_MIN_CROP_SIZE_PX": 160,
+    // Resolution (dots per inch) of candidate context-review figures.
+    "CONTEXT_REVIEW_DPI": 200,
+    // Skip existing context-review images where the relevant export routine uses this option.
+    "CONTEXT_SKIP_EXISTING_IMAGES": true,
+    // Frequency, in images/items, for periodic garbage collection during review export where
+    // supported.
+    "GC_EVERY": 25,
+    // Default maximum individual images per QC category; null means unlimited. Output-options cap
+    // takes precedence if supplied.
+    "MAX_PER_QC_CATEGORY": null,
+    // Global switch adding the individual gallery categories selected in QC_REVIEW_EXPORT.
+    "EXPORT_INDIVIDUAL_GALLERIES": false,
+    // Select individual QC-review gallery categories when EXPORT_INDIVIDUAL_GALLERIES is true;
+    // these are export choices, not QC switches.
+    "QC_REVIEW_EXPORT": {
+      // Include tissue-edge candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "tissue_edge": false,
+      // Include elongated candidates in the corresponding exported image gallery when gallery export
+      // is enabled; does not change acceptance.
+      "elongated": true,
+      // Include irregular-shape candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "irregular_shape": true,
+      // Include dotted-chain candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "dotted_chain_pattern": true,
+      // Include candidates below the radius threshold in the corresponding exported image gallery
+      // when gallery export is enabled; does not change acceptance.
+      "below_min_equivalent_radius": false,
+      // Include candidates above the radius threshold in the corresponding exported image gallery
+      // when gallery export is enabled; does not change acceptance.
+      "above_max_equivalent_radius": true,
+      // Include low-contrast candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "low_local_contrast": false,
+      // Include candidates with no QC review flags in the corresponding exported image gallery when
+      // gallery export is enabled; does not change acceptance.
+      "no_review_needed": true
+    },
+    // Export group-level illustrations of detected dotted-chain patterns.
+    "EXPORT_DOTTED_CHAIN_GROUP_IMAGES": false,
+    // Alternate switch to export the aggregate contrast-comparison gallery.
+    "EXPORT_CONTRAST_COMPARISON_GALLERY": false,
+    // Progress-report interval in review items during gallery export.
+    "REVIEW_PROGRESS_EVERY": 50,
+    // Seed controlling reproducible random sampling for IF QC review examples.
+    "GLOBAL_RANDOM_SEED": 42,
+    // Expected IF pixel size in micrometres used to validate NRRD spacing and infer mm versus
+    // micrometre units (10% tolerance in current workflow).
+    "EXPECTED_IF_PIXEL_SIZE_UM": 4.863,
+    // Expected MIR pixel size in micrometres, a configuration/calibration reference; not a
+    // resampling instruction. Current IF run directly validates IF spacing.
+    "EXPECTED_MIR_PIXEL_SIZE_UM": 4.338395,
+    // List of original IF candidate IDs to explicitly exclude during final curation; empty means no
+    // manual exclusions.
+    "MANUAL_EXCLUDE_IDS": [],
+    // List of original IF candidate IDs to explicitly accept during final curation; empty means no
+    // manual inclusions.
+    "MANUAL_INCLUDE_IDS": []
+  },
+
+  // Execution, export and review controls; these do not all affect the numerical algorithms.
+  "output_options": {
+    // Run identifier for logging/provenance; use letters, digits, underscores or hyphens. Does not
+    // select a sample or change numerical results.
+    "run_label": "RunIFPositivePlaquesWorkflow_default",
+    // Enable main IF segmentation and QC review figures.
+    "save_review_figures": true,
+    // Per-category switches for individual candidate image galleries. Independent of whether the
+    // corresponding QC rule is enabled.
+    "individual_galleries": {
+      // Include elongated candidates in the corresponding exported image gallery when gallery export
+      // is enabled; does not change acceptance.
+      "elongated": false,
+      // Include irregular-shape candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "irregular_shape": false,
+      // Include dotted-chain candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "dotted_chain_pattern": false,
+      // Include candidates below the radius threshold in the corresponding exported image gallery
+      // when gallery export is enabled; does not change acceptance.
+      "below_min_equivalent_radius": false,
+      // Include candidates above the radius threshold in the corresponding exported image gallery
+      // when gallery export is enabled; does not change acceptance.
+      "above_max_equivalent_radius": false,
+      // Include low-contrast candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "low_local_contrast": false,
+      // Include candidates with unavailable contrast in the corresponding exported image gallery when
+      // gallery export is enabled; does not change acceptance.
+      "contrast_unavailable": false,
+      // Include final accepted candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "accepted": false,
+      // Include final excluded candidates in the corresponding exported image gallery when gallery
+      // export is enabled; does not change acceptance.
+      "excluded": false
+    },
+    // Maximum exported individual images per selected category; null means unlimited.
+    "max_individual_images_per_category": null,
+    // Skip individual gallery images already present instead of regenerating them.
+    "skip_existing_gallery_images": true,
+    // Permit opening an interactive annotation editor if a required manual annotation is missing;
+    // disable on unattended/headless runs.
+    "allow_interactive_annotation_on_missing": true,
+    // Allow replacement of previous workflow outputs. False protects existing results; the runner
+    // may skip a successful run. True may rerun and replace results.
+    "overwrite_existing": false
+  }
+}

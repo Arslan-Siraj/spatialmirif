@@ -1,0 +1,119 @@
+// MIRHyperspectralDataset | Raw MIR hyperspectral dataset
+// =======================================================
+// Extract all spectra in every selected patch, retaining sample order, spatial dimensions and spectral
+// channels.
+// Outputs: spectral_patches.npy (N,H,W,C), patch_labels.npy (N,), wavenumbers_cm1.npy (C,),
+// patch_index.csv (N rows), patch_mean_spectra.npy, metadata, optional analysis figures and run
+// reports.
+// MIRPatchSpectralPreprocessing consumes the raw cube, labels, spectral axis and patch index without altering the raw
+// files.
+//
+// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
+// Do not pass .jsonc directly to the existing strict JSON loaders.
+// PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
+
+{
+  // Configuration schema version, not package version. Keep 1 for the current workflows.
+  "$schema_version": 1,
+
+  // Unique section identifier, also used in output names and manifest checks. Use letters,
+  // digits, underscores or hyphens; replace example with your section ID.
+  "sample_name": "example",
+
+  // Input file locations and destination directory. Relative paths in the public templates are
+  // examples; verify the paths before running. Absolute paths are safest for private runs.
+  "paths": {
+    // MIRPatchDataset balanced positive/candidate-negative manifest CSV; determines patch IDs, labels,
+    // coordinates and extraction order.
+    "patch_manifest_csv": "./example/workflow3_patches/14_final_dataset/balanced_positive_negative_manifest.csv",
+    // Original MIR hyperspectral Zarr store (directory-backed file format), not an output-workflow
+    // folder.
+    "mir_zarr": "./example/spectra.zarr",
+    // MIR acquisition INFO text file used for spectral axis and spatial/calibration metadata.
+    "mir_info": "./example/MIR_INFO.txt",
+    // Aligned MIR reference image (NRRD), defining the spatial grid and patch coordinates.
+    "mir_reference_nrrd": "./example/MIR_reference.nrrd",
+    // IFPositivePlaqueDetection final accepted IF candidate original-ID map; preserves plaque identity (not a
+    // binary mask).
+    "if_accepted_ids_nrrd": "./example/workflow2_IF_plaques/FINAL_positive_plaques/example_IF_positive_plaques_original_IDs.nrrd",
+    // Registered IF intensity NRRD used for optional registered comparison figures.
+    "if_reference_nrrd": "./example/workflow1_alignment/example_qc_alignment_IF_refined_to_MIR.nrrd",
+    // IFPositivePlaqueDetection analysis-tissue mask after tissue correction and exclusions.
+    "if_analysis_tissue_nrrd": "./example/workflow2_IF_plaques/15_negative_protection/analysis_tissue.nrrd",
+    // MIRPatchDataset all protected regions mask, used to exclude potentially plaque-associated regions
+    // from negative/surrounding analyses.
+    "mir_protected_nrrd": "./example/workflow3_patches/11_annotations/MIR_all_protected_regions.nrrd",
+    // MIRPatchDataset mask of pixels eligible for candidate-negative sampling, used for optional
+    // regional diagnostics.
+    "mir_negative_eligible_nrrd": "./example/workflow3_patches/11_annotations/MIR_negative_eligible.nrrd",
+    // Destination for this workflow's output files, reports and figures. Use a separate directory
+    // for each run or parameter set.
+    "output_dir": "./example/workflow4_raw"
+  },
+
+  // Scientific and diagnostic parameters for this workflow. Change only settings that are
+  // appropriate for the sample and measurement geometry.
+  "parameters": {
+    // Side length of a square MIR patch in pixels; 16 gives 16 x 16 pixel spectra per sample. Must
+    // match the manifest for extraction.
+    "patch_size": 16,
+    // Random seed for reproducible patch/example sampling in this workflow.
+    "random_seed": 42,
+    // Number of raw positive and candidate-negative patch examples selected for overview figures;
+    // does not change the extracted dataset size.
+    "example_patches_per_class": 3,
+    // Requested MIR wavenumber (cm^-1) for example intensity maps; closest available spectral
+    // channel is used.
+    "reference_wavenumber_cm1": 1650.0,
+    // Number of selected examples for optional regional spectral analysis.
+    "regional_examples": 5,
+    // Maximum distance from the plaque for the near surrounding region, in MIR pixels.
+    "region_near_max_px": 6,
+    // Minimum plaque distance defining the far surrounding region, in MIR pixels.
+    "region_far_min_px": 8,
+    // Maximum plaque distance defining the far surrounding region, in MIR pixels.
+    "region_far_max_px": 16,
+    // Minimum valid pixels required to include a region in a diagnostic spectral summary; does not
+    // remove training patches.
+    "minimum_region_pixels": 5,
+    // Reader z-axis pixel-spacing argument in micrometres; not the MIR x/y patch size.
+    "zarr_pz_um": 10.0,
+    // Spectrum normalization option passed to the Zarr reader. None preserves no requested
+    // normalization; raw GetCube extraction does not apply reader display normalization.
+    "zarr_normalization": "None",
+    // Spectral pooling option passed to the Zarr reader; None requests no pooling. Keep None for
+    // full-spectrum datasets.
+    "zarr_pooling": "None",
+    // Image normalization option passed to the reader; None disables requested image normalization.
+    "zarr_image_normalization": "None",
+    // Reader spectral selection method, e.g. Nearest selects the nearest channel for selected-band
+    // operations.
+    "zarr_spectral_selection": "Nearest",
+    // Wavenumber tolerance for the reader's selection operation (cm^-1); relevance depends on
+    // selection mode.
+    "zarr_tolerance": 0.0
+  },
+
+  // Execution, export and review controls; these do not all affect the numerical algorithms.
+  "output_options": {
+    // Allow replacement of previous workflow outputs. False protects existing results; the runner
+    // may skip a successful run. True may rerun and replace results.
+    "overwrite_existing": false,
+    // Write generated diagnostic figures to disk. False disables figure saving (MIRHyperspectralDataset also
+    // skips its optional figure analyses).
+    "save_figures": true,
+    // Display generated figures interactively where supported; normally false on headless servers.
+    "show_figures": false,
+    // Enable optional regional plaque/surrounding spectral comparisons and their figures (requires
+    // figure saving and relevant annotations).
+    "run_regional_analysis": true,
+    // Enable optional registered IF/MIR comparison figures, using the specified aligned reference
+    // and masks.
+    "run_registered_comparison": true,
+    // Enable optional whole-dataset exploratory figures/summaries.
+    "run_full_dataset_exploration": true,
+    // If true, record optional figure/analysis errors and continue; extraction errors still fail.
+    // False raises on optional analysis errors as well.
+    "continue_on_optional_error": false
+  }
+}

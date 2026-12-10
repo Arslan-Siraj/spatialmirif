@@ -1,0 +1,131 @@
+// MIRPatchDataset | MIR patch dataset
+// ===================================
+// Project IF annotations to MIR, classify positive-patch spatial QC and sample candidate-negative
+// tissue.
+// With full spectral QC enabled: outputs 14_final_dataset/balanced_positive_negative_manifest.csv,
+// 12_spectral_QC/MIR_spectrum_measured_pixels.nrrd, annotation masks in 11_annotations and tissue
+// masks in 04_tissue_projection.
+// MIRHyperspectralDataset extracts raw spectra from the final manifest. MIRPatchSpectralPreprocessing uses the MIR annotation masks.
+// Class 1 = positive, class 0 = candidate-negative, not definitively plaque-free.
+//
+// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
+// Do not pass .jsonc directly to the existing strict JSON loaders.
+// The current MIRPatchDataset parser rejects the obsolete confirm_zarr_mir_identical_pixel_indexing key.
+// Direct pixel indexing is assumed; verify MIR/Zarr physical correspondence (shape alone is insufficient).
+// PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
+
+{
+  // Configuration schema version, not package version. Keep 1 for the current workflows.
+  "$schema_version": 1,
+
+  // Unique section identifier, also used in output names and manifest checks. Use letters,
+  // digits, underscores or hyphens; replace example with your section ID.
+  "sample_name": "example",
+
+  // Input file locations and destination directory. Relative paths in the public templates are
+  // examples; verify the paths before running. Absolute paths are safest for private runs.
+  "paths": {
+    // Aligned MIR reference image (NRRD), defining the spatial grid and patch coordinates.
+    "mir_reference_nrrd": "./example/MIR_reference.nrrd",
+    // IFPositivePlaqueDetection final accepted IF candidate original-ID map; preserves plaque identity (not a
+    // binary mask).
+    "if_accepted_ids_nrrd": "./example/workflow2_IF_plaques/FINAL_positive_plaques/example_IF_positive_plaques_original_IDs.nrrd",
+    // IFPositivePlaqueDetection original-ID image of excluded IF candidates; used for protection and audit, not
+    // assigned label 0.
+    "if_excluded_ids_nrrd": "./example/workflow2_IF_plaques/FINAL_positive_plaques/example_IF_excluded_candidates_original_IDs.nrrd",
+    // IFPositivePlaqueDetection all-candidate audit CSV containing original IDs, measurements, QC flags and
+    // curation decisions.
+    "if_all_candidates_csv": "./example/workflow2_IF_plaques/FINAL_positive_plaques/example_IF_all_candidates_audit.csv",
+    // IFPositivePlaqueDetection analysis-tissue mask after tissue correction and exclusions.
+    "if_analysis_tissue_nrrd": "./example/workflow2_IF_plaques/15_negative_protection/analysis_tissue.nrrd",
+    // IFPositivePlaqueDetection manual spatial exclusion mask, defining areas that must not be used.
+    "if_manual_exclusion_nrrd": "./example/workflow2_IF_plaques/15_negative_protection/manual_spatial_exclusions.nrrd",
+    // IFPositivePlaqueDetection all Triangle-positive regions used for negative-sampling protection.
+    "if_triangle_positive_nrrd": "./example/workflow2_IF_plaques/15_negative_protection/all_triangle_positive.nrrd",
+    // IFPositivePlaqueDetection all LoG candidate regions used for negative-sampling protection.
+    "if_all_log_candidates_nrrd": "./example/workflow2_IF_plaques/15_negative_protection/all_log_candidates.nrrd",
+    // Original MIR hyperspectral Zarr store (directory-backed file format), not an output-workflow
+    // folder.
+    "mir_zarr": "./example/spectra.zarr",
+    // MIR acquisition INFO text file used for spectral axis and spatial/calibration metadata.
+    "mir_info": "./example/MIR_INFO.txt",
+    // Destination for this workflow's output files, reports and figures. Use a separate directory
+    // for each run or parameter set.
+    "output_dir": "./example/workflow3_patches"
+  },
+
+  // Scientific and diagnostic parameters for this workflow. Change only settings that are
+  // appropriate for the sample and measurement geometry.
+  "parameters": {
+    // Side length of a square MIR patch in pixels; 16 gives 16 x 16 pixel spectra per sample. Must
+    // match the manifest for extraction.
+    "patch_size": 16,
+    // Random seed for reproducible patch/example sampling in this workflow.
+    "random_seed": 42,
+    // Dilation margin in MIR pixels around regions protected from candidate-negative sampling.
+    "protection_margin_mir_px": 2,
+    // Requested candidate-negative patch count relative to spatial-QC green positive patches before
+    // final spectral QC; 1 requests a 1:1 target.
+    "negative_to_green_ratio": 1,
+    // High tissue-coverage threshold (percent) used for positive-patch spatial QC classification.
+    "positive_high_tissue_percent": 90.0,
+    // Lower tissue-coverage threshold (percent) used for positive-patch spatial QC classification;
+    // must not exceed the high threshold.
+    "positive_low_tissue_percent": 70.0,
+    // Minimum edge-distance criterion in MIR pixels used in positive-patch spatial QC.
+    "positive_edge_distance_mir_px": 2.0,
+    // Maximum permitted fraction of patch covered by manual exclusions, expressed as percent.
+    "positive_max_manual_exclusion_percent": 0.0,
+    // Minimum finite MIR reference-image pixel coverage in a patch, expressed as percent; 100
+    // requires every pixel finite.
+    "positive_min_finite_mir_1650_percent": 100.0,
+    // Lower IF equivalent-radius reference line in QC figures, micrometres. Plot annotation only;
+    // does not repeat IF acceptance QC.
+    "if_qc_min_equivalent_radius_um_for_plot": 6.0,
+    // Upper IF equivalent-radius reference line in QC figures, micrometres. Plot annotation only.
+    "if_qc_max_equivalent_radius_um_for_plot": 50.0,
+    // Reader z-axis pixel-spacing argument in micrometres; not the MIR x/y patch size.
+    "zarr_pz_um": 10.0,
+    // Spectrum normalization option passed to the Zarr reader. None preserves no requested
+    // normalization; raw GetCube extraction does not apply reader display normalization.
+    "zarr_normalization": "None",
+    // Spectral pooling option passed to the Zarr reader; None requests no pooling. Keep None for
+    // full-spectrum datasets.
+    "zarr_pooling": "None",
+    // Image normalization option passed to the reader; None disables requested image normalization.
+    "zarr_image_normalization": "None",
+    // Reader spectral selection method, e.g. Nearest selects the nearest channel for selected-band
+    // operations.
+    "zarr_spectral_selection": "Nearest",
+    // Wavenumber tolerance for the reader's selection operation (cm^-1); relevance depends on
+    // selection mode.
+    "zarr_tolerance": 0.0
+  },
+
+  // Execution, export and review controls; these do not all affect the numerical algorithms.
+  "output_options": {
+    // Run identifier for logging/provenance; use letters, digits, underscores or hyphens. Does not
+    // select a sample or change numerical results.
+    "run_label": "example_patch_dataset",
+    // Allow replacement of previous workflow outputs. False protects existing results; the runner
+    // may skip a successful run. True may rerun and replace results.
+    "overwrite_existing": false,
+    // Write generated diagnostic figures to disk. False disables figure saving (MIRHyperspectralDataset also
+    // skips its optional figure analyses).
+    "save_figures": true,
+    // Display generated figures interactively where supported; normally false on headless servers.
+    "show_figures": false,
+    // If true, compute input file SHA-256 checksums for provenance. May add considerable file I/O.
+    "hash_inputs": false,
+    // Enable checking all spectra of candidate patches against the original Zarr. Required for the
+    // spectrally validated final balanced manifest used by MIRHyperspectralDataset and the measured-pixel mask
+    // used by MIRPatchSpectralPreprocessing. Public default is false: set true for the full five-workflow pipeline.
+    "run_full_spectral_qc": false,
+    // Export optional training spectra in MIRPatchDataset; requires full spectral QC. False avoids
+    // duplicate extraction because MIRHyperspectralDataset exports the full hyperspectral cube.
+    "export_training_spectra": false,
+    // Export spectra for IF-size-excluded candidates after full spectral QC; false preserves
+    // metadata/audit without extra spectral arrays. These are not automatically negatives.
+    "export_size_excluded_spectra": false
+  }
+}

@@ -1,6 +1,6 @@
 """Tests for the IF-positive plaque detection workflow.
 
-Use temporary, concrete configurations derived from the generic JSON template.
+Use temporary, concrete configurations derived from the public JSONC template.
 The source template and its placeholders remain unchanged.
 """
 from __future__ import annotations
@@ -12,10 +12,11 @@ import json
 from pathlib import Path
 
 import pytest
+from spatialmirif.workflows.config_io import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'spatialmirif' / 'workflows' / 'IFPositivePlaqueDetection.py'
-CONFIG = ROOT / 'spatialmirif' / 'workflows' / 'configs' / 'config_IF_positive_plaques_workflow.json'
+CONFIG = ROOT / 'spatialmirif' / 'workflows' / 'configs' / 'config_IF_positive_plaques_workflow.jsonc'
 
 
 def runner():
@@ -24,7 +25,7 @@ def runner():
 
 def _config(tmp_path):
     """Fill placeholders only in a temporary test config, never in the template."""
-    data = json.loads(CONFIG.read_text(encoding='utf-8'))
+    data = load_config(CONFIG)
     data['sample_name'] = 'test_section'
 
     source = tmp_path / 'aligned.nrrd'
@@ -40,8 +41,8 @@ def _config(tmp_path):
     data['parameters']['USE_MANUAL_TISSUE_POLYGON'] = False
     data['parameters']['USE_MANUAL_SPATIAL_EXCLUSIONS'] = False
 
-    cfg = tmp_path / 'section.json'
-    cfg.write_text(json.dumps(data, indent=2), encoding='utf-8')
+    cfg = tmp_path / 'section.jsonc'
+    cfg.write_text('// Synthetic test configuration\n' + json.dumps(data, indent=2), encoding='utf-8')
     return cfg, data
 
 

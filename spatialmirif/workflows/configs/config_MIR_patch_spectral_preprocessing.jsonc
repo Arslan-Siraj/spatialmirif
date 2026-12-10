@@ -1,0 +1,216 @@
+// MIRPatchSpectralPreprocessing | MIR patch spectral preprocessing
+// ================================================================
+// Apply baseline correction and smoothing independently to every pixel spectrum.
+// Outputs with AsLS + SG: spectral_patches_AsLS_SG.npy, patch_mean_spectra_AsLS_SG.npy, copies of
+// labels/axis/index, diagnostic figures, CSV summaries, region codes and metadata.
+// Conventional second derivative and maximum-offset ratios are diagnostics only: no full derivative
+// cube, raw/derivative patch mean NPY files or ratio NPY arrays.
+// During execution output_dir.partial is used; published to output_dir on success. A remaining
+// .partial may indicate an interrupted or failed run.
+//
+// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
+// Do not pass .jsonc directly to the existing strict JSON loaders.
+// PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
+
+{
+  // Configuration schema version, not package version. Keep 1 for the current workflows.
+  "$schema_version": 1,
+
+  // Unique section identifier, also used in output names and manifest checks. Use letters,
+  // digits, underscores or hyphens; replace example with your section ID.
+  "sample_name": "example",
+
+  // Input file locations and destination directory. Relative paths in the public templates are
+  // examples; verify the paths before running. Absolute paths are safest for private runs.
+  "paths": {
+    // MIRHyperspectralDataset raw hyperspectral array, shape (N,H,W,C); every patch pixel retains its complete
+    // spectrum.
+    "spectral_patches_npy": "./example/workflow4_raw/spectral_patches.npy",
+    // MIRHyperspectralDataset binary labels, shape (N,): 1 accepted IF-positive plaque patch, 0 candidate-
+    // negative tissue patch (not definitive biological absence).
+    "patch_labels_npy": "./example/workflow4_raw/patch_labels.npy",
+    // MIRHyperspectralDataset physical MIR spectral axis, shape (C,), in cm^-1; second derivative requires
+    // uniformly spaced monotonic channels.
+    "wavenumbers_cm1_npy": "./example/workflow4_raw/wavenumbers_cm1.npy",
+    // MIRHyperspectralDataset patch index, in exact array order, containing identifiers, labels, original plaque
+    // IDs and patch bounds.
+    "patch_index_csv": "./example/workflow4_raw/patch_index.csv",
+    // MIRPatchDataset accepted original IF plaque IDs projected to MIR grid; identifies each target
+    // plaque for regional diagnostics.
+    "mir_positive_ids_nrrd": "./example/workflow3_patches/11_annotations/MIR_positive_plaque_original_IDs.nrrd",
+    // MIRPatchDataset all-protected-region mask; candidate-negative examples must avoid it. Optional
+    // exclusion from positive surrounding tissue is controlled separately.
+    "mir_protected_nrrd": "./example/workflow3_patches/11_annotations/MIR_all_protected_regions.nrrd",
+    // MIRPatchDataset eligible MIR tissue before candidate protection; intersects measured pixels for
+    // valid diagnostic regions.
+    "mir_eligible_tissue_nrrd": "./example/workflow3_patches/04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd",
+    // MIRPatchDataset full-spectral-QC mask of measured MIR pixels; every training patch must have a
+    // fully measured footprint.
+    "mir_measured_pixels_nrrd": "./example/workflow3_patches/12_spectral_QC/MIR_spectrum_measured_pixels.nrrd",
+    // Aligned MIR reference image (NRRD), defining the spatial grid and patch coordinates.
+    "mir_reference_nrrd": "./example/MIR_reference.nrrd",
+    // Destination for this workflow's output files, reports and figures. Use a separate directory
+    // for each run or parameter set. The workflow stages in <output_dir>.partial and publishes only
+    // on success.
+    "output_dir": "./example/workflow5_AsLS_SG"
+  },
+
+  // Per-spectrum operations applied along the last axis; baseline correction then smoothing. No
+  // spatial pooling or normalization in MIRPatchSpectralPreprocessing.
+  "preprocessing": {
+    // Baseline correction configuration. Corrected spectrum is input to smoothing.
+    "baseline": {
+      // AsLS (asymmetric least squares) or None. RubberBand is not implemented. Use an empty
+      // parameters object if method is None.
+      "method": "AsLS",
+      // AsLS-specific settings; omit or use {} to use defaults for the selected method.
+      "parameters": {
+        // AsLS smoothness penalty lambda; larger values enforce a smoother baseline.
+        "lam": 100000,
+        // AsLS asymmetry weight p (between 0 and 1); small p favours fitting a baseline below positive
+        // absorption peaks.
+        "p": 0.01,
+        // Maximum number of AsLS reweighting iterations per spectrum; may converge earlier.
+        "niter": 20
+      }
+    },
+    // Spectral smoothing of the baseline-corrected spectra.
+    "smoothing": {
+      // SavitzkyGolay or None. Gaussian is not implemented. Use an empty parameters object for None.
+      "method": "SavitzkyGolay",
+      // Savitzky-Golay-specific settings; omit or use {} to use defaults for the selected method.
+      "parameters": {
+        // Odd number of spectral channels used in the Savitzky-Golay window; must fit the spectral axis
+        // and exceed polyorder. Units are channels, not cm^-1.
+        "window_length": 7,
+        // Polynomial degree of the Savitzky-Golay fit; must be below window_length and at least
+        // derivative order for derivatives.
+        "polyorder": 2,
+        // Savitzky-Golay boundary treatment: interp, mirror, nearest, constant or wrap; interp fits
+        // endpoint polynomials.
+        "mode": "interp"
+      }
+    },
+    // Conventional second derivative of the final preprocessed spectra, computed for diagnostics
+    // only. No full derivative NPY cube is exported.
+    "second_derivative": {
+      // Odd number of spectral channels used in the Savitzky-Golay window; must fit the spectral axis
+      // and exceed polyorder. Units are channels, not cm^-1.
+      "window_length": 11,
+      // Polynomial degree of the Savitzky-Golay fit; must be below window_length and at least
+      // derivative order for derivatives.
+      "polyorder": 3,
+      // Savitzky-Golay boundary treatment: interp, mirror, nearest, constant or wrap; interp fits
+      // endpoint polynomials.
+      "mode": "interp"
+    },
+    // Number of pixel spectra processed per batch; controls working memory and processing overhead,
+    // not spatial aggregation.
+    "batch_size": 256,
+    // Stored and intermediate numerical precision: float32 or float64. Float32 reduces dataset
+    // storage.
+    "dtype": "float32"
+  },
+
+  // Diagnostic region selection and spectral plotting controls; the entire training cube is
+  // processed regardless of these example selections.
+  "spectral_analysis": {
+    // Number of positive and candidate-negative patches sampled for diagnostic plots; no effect on
+    // dataset N.
+    "examples_per_class": 5,
+    // Random seed for reproducible patch/example sampling in this workflow.
+    "random_seed": 42,
+    // Maximum Euclidean distance from the original target plaque for local surrounding eligible
+    // tissue, in MIR pixels.
+    "surrounding_distance_pixels": 3,
+    // Number of valid pixels nearest the geometric centre of each selected candidate-negative patch
+    // for regional diagnostics.
+    "negative_centre_pixels": 15,
+    // Minimum valid pixels required to include a region in a diagnostic spectral summary; does not
+    // remove training patches. Region means below this count are omitted from diagnostic summaries.
+    "minimum_region_pixels": 3,
+    // If true, omit all protected pixels from positive-patch surrounding/other unlabelled tissue
+    // diagnostics. Other accepted plaque IDs are excluded either way.
+    "exclude_protected_surrounding": false,
+    // Spectral plotting windows [lower, upper] in cm^-1; full-range plots are also generated. Does
+    // not crop exported spectra.
+    "zoom_ranges_cm1": [[1500, 1750], [1600, 1700]],
+    // Requested spectral channels for diagnostic spatial maps, in cm^-1; nearest available channel
+    // is used.
+    "map_wavenumbers_cm1": [1650, 1630],
+    // Vertical reference-band markers in spectral plots, in cm^-1; visual guides only.
+    "reference_bands_cm1": [1626, 1630, 1634, 1650, 1690],
+    // Include representative individual pixel spectra in diagnostic plots in addition to region
+    // means.
+    "show_individual_spectra": true,
+    // Maximum individual pixel spectra plotted per region; mean statistics use all eligible pixels,
+    // not just this subset.
+    "max_individual_spectra": 24,
+    // Display standard-deviation bands for plotted summaries where applicable.
+    "show_std": true
+  },
+
+  // Optional maximum-offset ratio diagnostics for selected raw and preprocessed patches. No ratio
+  // NPY arrays are exported.
+  "ratio_imaging": {
+    // Enable ratio-image figures and numerical/contrast CSV summaries; does not alter the exported
+    // hyperspectral cube.
+    "enabled": true,
+    // Inclusive wavenumber interval [min,max] in cm^-1; average available channels to obtain
+    // numerator N.
+    "numerator": [1626, 1634],
+    // Requested denominator wavenumber (cm^-1); use nearest available channel D. Ratio =
+    // (N-M)/(D-M), M is the maximum valid numerator across selected examples, separately for raw
+    // and preprocessed data.
+    "denominator": 1466,
+    // Automatic display limits = median ratio +/- this half-width. Set null to use percentiles
+    // instead.
+    "median_half_width": 0.1,
+    // Lower and upper display percentiles used when median_half_width is null; valid interval
+    // 0-100.
+    "percentiles": [2, 98],
+    // Power-law image display gamma (>0). Changes display contrast, not numerical ratio values.
+    "gamma": 0.75,
+    // Manual lower display bound; null uses automatic limit. Does not change the numerical ratio.
+    "vmin": null,
+    // Manual upper display bound; null uses automatic limit. Must exceed vmin if both set.
+    "vmax": null,
+    // Exclude pixels where abs(D-M) is at or below this positive threshold; prevents division by
+    // near zero.
+    "denominator_epsilon": 1e-08,
+    // shared: common display limits across selected patches within each representation; per_patch:
+    // individual patch limits. Numerator maximum remains shared within representation.
+    "contrast_scope": "shared",
+    // Colour for invalid/masked ratio and spectral map pixels (e.g. hexadecimal #b5b5b5).
+    "background": "#b5b5b5"
+  },
+
+  // Execution, export and review controls; these do not all affect the numerical algorithms.
+  "output_options": {
+    // Allow replacement of previous workflow outputs. False protects existing results; the runner
+    // may skip a successful run. True may rerun and replace results.
+    "overwrite_existing": false,
+    // If true, also copy the original raw hyperspectral cube into the output directory; false
+    // avoids duplicate storage.
+    "copy_raw_cube": false,
+    // Write generated diagnostic figures to disk. False disables figure saving (MIRHyperspectralDataset also
+    // skips its optional figure analyses).
+    "save_figures": true,
+    // Display generated figures interactively where supported; normally false on headless servers.
+    "show_figures": false,
+    // Display processing progress in the terminal; logs and output status are also recorded.
+    "show_progress": true,
+    // Enable separate region and spectral comparison figures for selected positive patches.
+    "individual_positive_figures": true,
+    // Enable multi-patch positive comparison figures.
+    "combined_positive_figures": true,
+    // List of output figure formats: png and/or pdf. PNG is raster; PDF can preserve vector plot
+    // elements.
+    "figure_formats": ["png", "pdf"],
+    // Figure export resolution in dots per inch, used for raster images and rasterized content.
+    "dpi": 600,
+    // If true, also save the baseline-corrected cube before smoothing. False stores only the
+    // method-named final preprocessed cube.
+    "export_baseline_corrected": false
+  }
+}

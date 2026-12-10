@@ -20,7 +20,8 @@ import pandas as pd
 
 def read_config(path):
     config_file = Path(path).expanduser().resolve()
-    cfg = json.loads(config_file.read_text(encoding='utf-8'))
+    from spatialmirif.workflows.config_io import load_config
+    cfg = load_config(config_file)
     required = {'sample_name', 'paths', 'parameters', 'output_options'}
     if not required <= set(cfg):
         raise ValueError(f'Missing JSON fields: {sorted(required - set(cfg))}')
