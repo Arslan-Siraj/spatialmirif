@@ -673,7 +673,7 @@ def run(config_json, *, check_only=False):
             logger.removeHandler(handler); handler.close()
 
 
-class PatchSpectralPreprocessing:
+class MIRPatchSpectralPreprocessing:
     """JSON-configured Workflow 5, matching existing workflow entry points."""
     @classmethod
     def RunFromConfig(cls, config_json): return run(config_json)
