@@ -7,10 +7,12 @@ from .Smoothing import SpectralSmoothing
 from .IntensityTransformation import IntensityTransformation
 from .ImageSmoothing import ImageSmoothing
 from .SpectralRatioImaging import SpectralRatioImaging
+from .SpectralDerivative import SpectralDerivative
+from .SpectralPreprocessing import SpectralPreprocessing, PreprocessingSettings, normalize_spectra
 
 __all__ = [
-    "SpectrumNormalization", "ImageNormalization", "SpectralPooling",
-    "SpectralSelection", "BaselineCorrection", "SpectralSmoothing",
-    "IntensityTransformation", "ImageSmoothing", "SpectralRatioImaging",
+    'SpectrumNormalization', 'ImageNormalization', 'SpectralPooling',
+    'SpectralSelection', 'BaselineCorrection', 'SpectralSmoothing',
+    'IntensityTransformation', 'ImageSmoothing', 'SpectralRatioImaging',
+    'SpectralDerivative', 'SpectralPreprocessing', 'PreprocessingSettings', 'normalize_spectra',
 ]
-
