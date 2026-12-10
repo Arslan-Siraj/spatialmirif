@@ -1,0 +1,101 @@
+{
+  "$schema_version": 1,
+  "sample_name": "example",
+  "paths": {
+    "input_dir": "./workflow4_raw",
+    "patch_dataset_dir": "./workflow3_patches",
+    "mir_reference_nrrd": "./MIR_reference.nrrd",
+    "output_dir": "./workflow5_AsLS_SG"
+  },
+  "preprocessing": {
+    "baseline": {
+      "method": "AsLS",
+      "parameters": {
+        "lam": 100000,
+        "p": 0.01,
+        "niter": 20
+      }
+    },
+    "smoothing": {
+      "method": "SavitzkyGolay",
+      "parameters": {
+        "window_length": 7,
+        "polyorder": 2,
+        "mode": "interp"
+      }
+    },
+    "second_derivative": {
+      "window_length": 11,
+      "polyorder": 3,
+      "mode": "interp"
+    },
+    "batch_size": 256,
+    "dtype": "float32"
+  },
+  "spectral_analysis": {
+    "examples_per_class": 5,
+    "random_seed": 42,
+    "surrounding_distance_pixels": 3,
+    "negative_centre_pixels": 15,
+    "minimum_region_pixels": 3,
+    "exclude_protected_surrounding": false,
+    "zoom_ranges_cm1": [
+      [
+        1500,
+        1750
+      ],
+      [
+        1600,
+        1700
+      ]
+    ],
+    "map_wavenumbers_cm1": [
+      1650,
+      1630
+    ],
+    "reference_bands_cm1": [
+      1626,
+      1630,
+      1634,
+      1650,
+      1690
+    ],
+    "show_individual_spectra": true,
+    "max_individual_spectra": 24,
+    "show_std": true
+  },
+  "ratio_imaging": {
+    "enabled": true,
+    "numerator": [
+      1626,
+      1634
+    ],
+    "denominator": 1466,
+    "median_half_width": 0.1,
+    "percentiles": [
+      2,
+      98
+    ],
+    "gamma": 0.75,
+    "vmin": null,
+    "vmax": null,
+    "denominator_epsilon": 1e-08,
+    "contrast_scope": "shared",
+    "background": "#b5b5b5"
+  },
+  "output_options": {
+    "overwrite_existing": false,
+    "copy_raw_cube": false,
+    "save_figures": true,
+    "show_figures": false,
+    "show_progress": true,
+    "individual_positive_figures": true,
+    "combined_positive_figures": true,
+    "figure_formats": [
+      "png",
+      "pdf"
+    ],
+    "dpi": 600,
+    "export_baseline_corrected": false
+  }
+}
