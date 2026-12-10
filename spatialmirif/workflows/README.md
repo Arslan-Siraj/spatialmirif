@@ -1,138 +1,487 @@
-# `spatialmirif` alignment QC execution: direct JSON execution
+# spatialmirif workflows
 
-```powershell
-python spatialmirif/workflows/MIRIFAlignmentQC.py `
-  --config-json spatialmirif/workflows/configs/S1_N3_MIR_IF_alignment_QC.json `
-  --check-inputs
+A configurable, reproducible pipeline for constructing immunofluorescence (IF)-guided mid-infrared (MIR) hyperspectral patch datasets. The workflows operate on one tissue section at a time, starting from spatially aligned images and ending with paired raw and spectrally preprocessed datasets for machine learning.
 
-python spatialmirif/workflows/MIRIFAlignmentQC.py `
-  --config-json spatialmirif/workflows/configs/S1_N3_MIR_IF_alignment_QC.json
+## Workflow overview
+
+The numbers indicate the recommended execution order. Each workflow is independently executable and consumes explicit input paths rather than requiring the previous workflow to be executed in the same Python session.
+
+| No. | Workflow | Purpose | Configuration (annotated) |
+| --- | --- | --- | --- |
+| 1 | [MIRIFAlignmentQCWorkflow](#1-mirifalignmentqcworkflow) | Assess and refine MIR–IF registration | [JSONC](configs/config_MIR_IF_alignment_QC.jsonc) |
+| 2 | [IFPositivePlaqueDetection](#2-ifpositiveplaquedetection) | Detect, evaluate and curate IF-positive plaque candidates | [JSONC](configs/config_IF_positive_plaques_workflow.jsonc) |
+| 3 | [MIRPatchDataset](#3-mirpatchdataset) | Project annotations, select patches and perform spectral QC | [JSONC](configs/config_MIR_patch_dataset.jsonc) |
+| 4 | [MIRHyperspectralDataset](#4-mirhyperspectraldataset) | Extract raw hyperspectral patch tensors | [JSONC](configs/config_MIR_hyperspectral_dataset.jsonc) |
+| 5 | [MIRPatchSpectralPreprocessing](#5-mirpatchspectralpreprocessing) | Apply spectral preprocessing and generate diagnostic comparisons | [JSONC](configs/config_MIR_patch_spectral_preprocessing.jsonc) |
+
+```mermaid
+flowchart TD
+    A[Aligned BF, MIR and IF images + IF mask] --> B[1. MIRIFAlignmentQCWorkflow]
+    B --> C[2. IFPositivePlaqueDetection]
+    C --> D[3. MIRPatchDataset]
+    R[Original MIR Zarr + INFO + aligned MIR reference] --> D
+    D -->|Balanced patch manifest| E[4. MIRHyperspectralDataset]
+    R --> E
+    B -. Aligned IF reference .-> E
+    C -. Optional IF diagnostic inputs .-> E
+    E -->|Raw tensor, labels, axis, index| F[5. MIRPatchSpectralPreprocessing]
+    D -->|MIR annotation and measured-pixel masks| F
+    R -->|Aligned MIR reference only| F
+    E --> G[Raw ML dataset]
+    F --> H[Preprocessed ML dataset]
 ```
 
-You can also call it from Python:
+[Getting started](#getting-started) · [Run all workflows](#run-all-workflows-for-one-section) · [ML dataset format](#machine-learning-dataset-format) · [Reproducibility and reruns](#reproducibility-and-reruns)
+
+## Getting started
+
+Install the package in your Python environment. For development, run from the repository root:
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+### Configuration files
+
+All scientific parameters, input paths, output options, units, and their meanings are explained in the corresponding annotated `.jsonc` files in [configs/](configs/). With native JSONC support installed, users provide the `.jsonc` file directly to the workflow; comments are handled internally and no conversion is required. Standard `.json` files remain supported. Generated metadata and status files remain standard JSON.
+
+Copy the appropriate template into your own experiment's configuration directory, set a unique `sample_name` (use the same identifier across the five configurations), and replace the example input/output paths. Use absolute paths when possible, particularly when mixing workflows: `IFPositivePlaqueDetection` resolves relative input paths against the working directory, whereas the other workflows resolve them relative to their configuration file. Use a separate output directory for each workflow and parameter combination. Keep confidential experimental files and sample-specific configurations outside the public repository.
+
+> **Version compatibility:** the `.jsonc` examples and links below are for the JSONC-enabled package release (including its shared configuration reader and annotated templates). For earlier JSON-only versions, use the corresponding `.json` template and remove comments. The annotated files must be present in `configs/` for the JSONC template links and example commands to work.
+
+### Execution conventions
+
+Every workflow supports `--config-json` (also `--config`) and `--check-inputs`. The examples below assume the repository root is the current directory and that the template has been edited to point to valid data, or its path replaced by a private configuration path. `--check-inputs` checks configuration and inputs without producing the scientific dataset; the depth of validation differs by workflow. In particular, `MIRHyperspectralDataset` reports file availability in check-only mode rather than guaranteeing that all required files exist. The full run performs additional data and geometry checks.
+
+`{sample}` in the output tables denotes the configured section identifier. Output paths in the tables are relative to the producing workflow's `paths.output_dir`.
+
+---
+
+## 1. MIRIFAlignmentQCWorkflow
+
+[Python implementation](MIRIFAlignmentQC.py) · [Annotated configuration](configs/config_MIR_IF_alignment_QC.jsonc) · [Alignment/QC algorithms](../qc/MIRIFAlignmentQC.py)
+
+### Description
+
+Assesses the quality of an existing multimodal alignment using brightfield (BF), MIR, IF and an IF-derived mask. The workflow evaluates structural agreement, rejects gross misalignment outside the supported local-refinement regime, and optionally estimates a residual translation or rigid correction. It verifies the IF/mask geometry and evaluates the accepted alignment after refinement. It is an alignment QC and local-refinement workflow, not an initial registration pipeline or a plaque segmentation method.
+
+### Input files
+
+| Configuration key (`paths`) | Source | Contents and role |
+| --- | --- | --- |
+| `brightfield` | Upstream imaging/registration | Brightfield reference image (NRRD), providing structural context for registration QC. |
+| `mir_aligned` | Upstream MIR registration | Aligned scalar MIR reference image (e.g. at 1650 cm⁻¹); its geometry defines the MIR analysis grid. |
+| `if_aligned` | Upstream IF registration | Initially aligned IF intensity image, before optional residual refinement. |
+| `mask_aligned` | Upstream IF mask generation/registration | IF-derived mask with the same geometry as `if_aligned`; used for spatial QC and transformed with IF. |
+| `output_dir` | User-defined | Destination for accepted registration results, QC figures and provenance. |
+
+### Important output files
+
+| File | Contents / downstream use |
+| --- | --- |
+| `{sample}_IF_refined_to_MIR.nrrd` | Refined IF image on its original IF sampling grid, when the correction is exported. Use for Workflow 2 when available. |
+| `{sample}_IF_mask_refined_to_MIR.nrrd` | Corresponding refined IF mask, when exported. |
+| `{sample}_IF_refined_on_MIR_grid.nrrd` | Accepted IF intensities resampled to the exact MIR grid. |
+| `{sample}_IF_mask_refined_on_MIR_grid.nrrd` | Accepted IF mask on the exact MIR grid. |
+| `{sample}_MIR_IF_alignment_QC_summary.json` | QC metrics, residual transformation, acceptance decisions and output paths. |
+| `output_manifest.json` | Authoritative output pointers, including final MIR-grid images and optional native-grid refined images. |
+| QC figures | Alignment overlays, structural comparison and plaque-region inspection. |
+| `run_status.json`, `run_provenance.json` | Execution status and source provenance. |
+
+**Handoff:** consult `output_manifest.json` rather than assuming optional refined images exist. Workflow 2 should receive the accepted aligned IF intensity image at the intended IF pixel spacing. If no correction is needed and the native-grid refined image was not exported, use the accepted original aligned IF input. Do not silently substitute the MIR-resampled image when the segmentation calibration expects the native IF spacing. Retain the aligned MIR reference for Workflows 3–5.
+
+### Command line
+
+```bash
+# Validate configuration and inputs
+python spatialmirif/workflows/MIRIFAlignmentQC.py --config-json spatialmirif/workflows/configs/config_MIR_IF_alignment_QC.jsonc --check-inputs
+
+# Execute
+python spatialmirif/workflows/MIRIFAlignmentQC.py --config-json spatialmirif/workflows/configs/config_MIR_IF_alignment_QC.jsonc
+```
+
+### Python API
 
 ```python
 from spatialmirif.workflows import MIRIFAlignmentQCWorkflow
 
-result = MIRIFAlignmentQCWorkflow.RunFromConfig(
-    r"spatialmirif/workflows/configs/config_MIR_IF_alignment_QC.json"
-)
-
-# TODO:
-# will check later if need a files name directly for other workflow run after this? 
-# so all-in-1 workflows might possible for each section
+config = "spatialmirif/workflows/configs/config_MIR_IF_alignment_QC.jsonc"
+result = MIRIFAlignmentQCWorkflow.RunFromConfig(config)
+print(result["manifest"])
 ```
 
-# `spatialmirif` IF-positive plaque detection: direct JSON execution
+[Back to overview](#workflow-overview)
 
-```powershell
-python spatialmirif/workflows/IFPositivePlaqueDetection.py --config-json spatialmirif/workflows/configs/config_IF_positive_plaques_workflow.json --check-inputs
-python spatialmirif/workflows/IFPositivePlaqueDetection.py --config-json spatialmirif/workflows/configs/config_IF_positive_plaques_workflow.json
+---
+
+## 2. IFPositivePlaqueDetection
+
+[Python implementation](IFPositivePlaqueDetection.py) · [Annotated configuration](configs/config_IF_positive_plaques_workflow.jsonc) · [Segmentation algorithms](../segmentation/)
+
+### Description
+
+Identifies IF-positive plaque candidates within the analysis tissue. The workflow performs tissue detection, optional manual tissue additions and spatial exclusions, threshold comparison, Triangle-guided Laplacian-of-Gaussian (LoG) candidate detection, component selection, morphological and local-contrast QC, and optional manual curation by original candidate ID. Accepted and excluded IDs remain traceable. Protection masks also retain uncertain or excluded candidate signals to support conservative negative sampling in MIR space.
+
+### Input files
+
+| Configuration key (`paths`) | Source | Contents and role |
+| --- | --- | --- |
+| `if_image` | Workflow 1 | Accepted aligned IF intensity image on the intended IF grid. Check the recorded physical spacing against the configured IF pixel-size expectation. |
+| `mir_image` | Upstream MIR registration | Aligned MIR reference path; retained as a reference by this workflow, not used as MIR voxel data for plaque detection. |
+| `tissue_addition_png` | Manual tissue annotation (optional) | Polygon/mask for tissue missed by automatic segmentation, when manual additions are enabled. |
+| `tissue_addition_metadata_json` | Manual tissue annotation (conditional) | Geometry/provenance of the tissue-addition annotation; required for strict metadata validation of an external mask. |
+| `exclusion_png` | Manual exclusion annotation (optional) | Spatial exclusion mask for artefacts or unwanted tissue regions. |
+| `exclusion_metadata_json` | Manual exclusion annotation (conditional) | Geometry/provenance of the exclusion mask; required for strict metadata validation of an external mask. |
+| `output_dir` | User-defined | Destination for staged detection, QC, curated masks and tables. |
+
+For unattended runs, supply the enabled manual annotations or explicitly disable the relevant annotation switches. Do not enable redraw for external source masks; configure the interactive editor only when it is available and intended.
+
+### Important output files
+
+| File | Contents / downstream use |
+| --- | --- |
+| `FINAL_positive_plaques/{sample}_IF_positive_plaques_binary.nrrd` | Binary mask of final accepted plaques. |
+| `FINAL_positive_plaques/{sample}_IF_positive_plaques_original_IDs.nrrd` | Accepted plaques with stable original candidate IDs; input to Workflows 3 and 4. |
+| `FINAL_positive_plaques/{sample}_IF_excluded_candidates_binary.nrrd` | Binary mask of excluded candidates. |
+| `FINAL_positive_plaques/{sample}_IF_excluded_candidates_original_IDs.nrrd` | Excluded candidates with their original IDs; input to Workflow 3. |
+| `FINAL_positive_plaques/{sample}_IF_all_candidates_audit.csv` | Per-candidate measurements, QC flags and final decisions; input to Workflow 3. |
+| `FINAL_positive_plaques/{sample}_IF_positive_plaques.csv` and `{sample}_IF_excluded_candidates.csv` | Accepted and excluded candidate records. |
+| `FINAL_positive_plaques/FINAL_positive_plaques_summary.json` | Final counts, original IDs, curation information and source geometry. |
+| `15_negative_protection/analysis_tissue.nrrd` | Final IF analysis-tissue mask; input to Workflow 3. |
+| `15_negative_protection/manual_spatial_exclusions.nrrd` | Manual spatial exclusions; input to Workflow 3. |
+| `15_negative_protection/all_triangle_positive.nrrd` | All retained Triangle-positive signal, not just accepted plaques; input to Workflow 3. |
+| `15_negative_protection/all_log_candidates.nrrd` | All selected LoG-guided candidate regions, including QC-flagged candidates; input to Workflow 3. |
+| Stage-wise QC tables and figures | Tissue detection, size, shape, local contrast and curation diagnostics. |
+| `run_status.json` | Run completion status and final output pointers. |
+
+The masks and original IDs are exported on the aligned IF grid. Projection to the MIR grid is performed in Workflow 3.
+
+### Command line
+
+```bash
+python spatialmirif/workflows/IFPositivePlaqueDetection.py --config-json spatialmirif/workflows/configs/config_IF_positive_plaques_workflow.jsonc --check-inputs
+
+python spatialmirif/workflows/IFPositivePlaqueDetection.py --config-json spatialmirif/workflows/configs/config_IF_positive_plaques_workflow.jsonc
 ```
 
-You can also call it from Python:
+### Python API
 
 ```python
 from spatialmirif.workflows import IFPositivePlaqueDetection
-result = IFPositivePlaqueDetection.RunFromConfig(
-    r'spatialmirif/workflows/configs/config_IF_positive_plaques.json'
-)
-print(result['counts']['final_accepted'])
-# TODO:
-# will check later if need a files name directly for other workflow run after this? 
-# so all-in-1 workflows might possible for each section
+
+config = "spatialmirif/workflows/configs/config_IF_positive_plaques_workflow.jsonc"
+result = IFPositivePlaqueDetection.RunFromConfig(config)
+print(result["counts"]["final_accepted"])
 ```
 
-# `spatialmirif` IF-positive/Negative patches extraction: direct JSON execution
+[Back to overview](#workflow-overview)
 
-```powershell
-python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_datasets.json --check-inputs
-python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_datasets.json
+---
+
+## 3. MIRPatchDataset
+
+[Python implementation](MIRPatchDataset.py) · [Annotated configuration](configs/config_MIR_patch_dataset.jsonc) · [Patch algorithms](../patches/)
+
+### Description
+
+Projects the IF original-ID labels and masks onto the aligned MIR reference, constructs positive patch windows, evaluates tissue coverage and other spatial QC criteria, and generates candidate-negative windows outside protected regions. Full spectral QC verifies measured-pixel coverage and finite values across the MIR channels. A balanced positive/candidate-negative manifest is produced from spectral-QC-passing windows. Excluded and review candidates remain traceable but are not automatically treated as negative training samples.
+
+### Input files
+
+| Configuration key (`paths`) | Source | Contents and role |
+| --- | --- | --- |
+| `mir_reference_nrrd` | Upstream MIR registration, also used in Workflow 1 | Aligned MIR reference NRRD defining the output pixel grid and geometry. |
+| `if_accepted_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/` | Accepted IF original-ID labels (`{sample}_IF_positive_plaques_original_IDs.nrrd`). |
+| `if_excluded_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/` | Excluded IF original-ID labels (`{sample}_IF_excluded_candidates_original_IDs.nrrd`). |
+| `if_all_candidates_csv` | Workflow 2, `FINAL_positive_plaques/` | Original-ID audit (`{sample}_IF_all_candidates_audit.csv`), including QC reasons and final decisions. |
+| `if_analysis_tissue_nrrd` | Workflow 2, `15_negative_protection/analysis_tissue.nrrd` | IF analysis-tissue mask. |
+| `if_manual_exclusion_nrrd` | Workflow 2, `15_negative_protection/manual_spatial_exclusions.nrrd` | IF manual spatial exclusion mask. |
+| `if_triangle_positive_nrrd` | Workflow 2, `15_negative_protection/all_triangle_positive.nrrd` | Triangle-positive signal requiring protection. |
+| `if_all_log_candidates_nrrd` | Workflow 2, `15_negative_protection/all_log_candidates.nrrd` | All selected LoG-guided candidates, including uncertain or excluded regions. |
+| `mir_zarr` | Original MIR acquisition | Hyperspectral Zarr store (directory); required when full spectral QC is enabled. |
+| `mir_info` | Original MIR acquisition | INFO text file used by the MIR reader; required when full spectral QC is enabled. |
+| `output_dir` | User-defined | Destination for patch manifests, annotation masks and QC. |
+
+**Required for the complete pipeline:** set `output_options.run_full_spectral_qc` to `true`. Otherwise the workflow can produce spatial patches and annotations but does not produce the final spectral-PASS manifest or measured-pixel mask needed by Workflows 4 and 5. Confirm that the original Zarr and aligned MIR reference have identical pixel indexing before enabling direct extraction: matching spatial dimensions alone do not prove physical correspondence. The workflow does not implicitly resample the spectral cube. Use `patch_size: 16` for the default 16 × 16-pixel patches, or keep the selected patch size consistent in Workflow 4.
+
+### Important output files
+
+| File | Contents / downstream use |
+| --- | --- |
+| `04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd` | Projected tissue excluding manual exclusions, before candidate protection; input to Workflow 5. |
+| `05_positive_tissue_QC/` (stage 5) | Positive-window tissue QC and lists of eligible and review windows. |
+| `11_annotations/MIR_positive_plaque_original_IDs.nrrd` | Accepted plaque IDs projected onto the MIR grid; input to Workflow 5. |
+| `11_annotations/MIR_all_protected_regions.nrrd` | Combined protected areas that candidate negatives must avoid; input to Workflows 4 and 5. |
+| `11_annotations/MIR_negative_eligible.nrrd` | Tissue eligible for conservative negative sampling; optional diagnostic input to Workflow 4. |
+| `11_annotations/` | Additional masks, patch annotations, manifests and GeoJSON for spatial review. |
+| `12_spectral_QC/MIR_spectrum_measured_pixels.nrrd` | Measured MIR pixel mask; input to Workflow 5. |
+| `12_spectral_QC/MIR_wavenumbers_cm-1.npy` | MIR channel axis captured during full spectral QC. |
+| `12_spectral_QC/positive_negative_full_spectral_QC.csv` | Full spectral QC results for eligible positive and sampled negative windows. |
+| `12_spectral_QC/IF_size_and_other_excluded_spectral_QC.csv` | Separate audit of IF-excluded windows, not training labels. |
+| `14_final_dataset/balanced_positive_negative_manifest.csv` | Final balanced spectral-PASS patch list, labels, original plaque IDs and coordinates; primary input to Workflow 4. |
+| `14_final_dataset/final_positive_patches.csv` | Positive subset of final training manifest. |
+| `14_final_dataset/final_negative_patches.csv` | Candidate-negative subset of final training manifest. |
+| `output_manifest.json`, `run_summary.json`, `run_status.json` | Actual output paths, counts and execution status. |
+
+Files in stages 12 and 14 depend on full spectral QC. Optional stage 13 spectral-array exports are not necessary for Workflow 4, which extracts the complete dataset directly from Zarr.
+
+### Command line
+
+```bash
+python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc --check-inputs
+
+python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc
 ```
+
+### Python API
 
 ```python
 from spatialmirif.workflows import MIRPatchDataset
-result = MIRPatchDataset.RunFromConfig(
-    r'spatialmirif/workflows/configs/config_MIR_patch_datasets.json'
-)
+
+config = "spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc"
+result = MIRPatchDataset.RunFromConfig(config)
 ```
 
-# `spatialmirif` IF-positive/Negative hyperspectra extraction: direct JSON execution
+[Back to overview](#workflow-overview)
 
-```powershell
-python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.json --check-inputs
-python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.json
-# Existing dataset only (no new extraction):
-python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.json --mode figures-only
+---
+
+## 4. MIRHyperspectralDataset
+
+[Python implementation](MIRHyperspectralDataset.py) · [Annotated configuration](configs/config_MIR_hyperspectral_dataset.jsonc)
+
+### Description
+
+Extracts the complete raw MIR hyperspectral tensor for every window listed in the final balanced manifest. The workflow preserves the manifest ordering, binary labels, spatial coordinates and all spectral channels. It rejects incomplete or nonfinite patches rather than silently dropping samples. Optional scientific exploration includes patch-level and class-level spectra, regional comparisons and registered IF–MIR visualizations. No plaque detection, patch reselection or class rebalancing is performed here.
+
+### Input files
+
+| Configuration key (`paths`) | Source | Contents and role |
+| --- | --- | --- |
+| `patch_manifest_csv` | Workflow 3, `14_final_dataset/balanced_positive_negative_manifest.csv` | Final selected windows, IDs, coordinates and training labels. |
+| `mir_zarr` | Original MIR acquisition (same as Workflow 3) | Raw hyperspectral Zarr store; every pixel spectrum is extracted. |
+| `mir_info` | Original MIR acquisition | INFO text file for reader metadata. |
+| `mir_reference_nrrd` | Upstream MIR registration | Aligned MIR reference defining spatial dimensions and geometry. |
+| `if_accepted_ids_nrrd` | Workflow 2 | Accepted IF original-ID labels, needed for regional analysis and registered comparison. |
+| `if_reference_nrrd` | Workflow 1 | Accepted aligned IF intensity reference for registered IF–MIR comparison. |
+| `if_analysis_tissue_nrrd` | Workflow 2 | Optional IF analysis-tissue reference path, recorded/checked when supplied. |
+| `mir_protected_nrrd` | Workflow 3, `11_annotations/MIR_all_protected_regions.nrrd` | Protection mask for optional regional diagnostics. |
+| `mir_negative_eligible_nrrd` | Workflow 3, `11_annotations/MIR_negative_eligible.nrrd` | Eligible tissue mask for optional regional diagnostics. |
+| `output_dir` | User-defined | Destination for extracted raw hyperspectral samples and diagnostic outputs. |
+
+The first four inputs are required for full extraction. Supply the relevant optional files when the corresponding figure-generation options are enabled. Use the same `sample_name`, patch size, original Zarr and aligned reference as Workflow 3. For an unpreprocessed dataset, retain the reader's no-normalization/no-pooling settings in the annotated configuration.
+
+### Important output files
+
+| File | Contents / downstream use |
+| --- | --- |
+| `spectral_patches.npy` | Raw `float32` hyperspectral array, shape `(N, H, W, C)`; principal input to Workflow 5. |
+| `patch_labels.npy` | Binary labels, shape `(N,)`, aligned with the sample axis; input to Workflow 5. |
+| `wavenumbers_cm1.npy` | MIR spectral axis in cm⁻¹, shape `(C,)`; input to Workflow 5. |
+| `patch_index.csv` | One row per sample, containing patch ID, label, bounding coordinates and other available source metadata; input to Workflow 5. |
+| `patch_mean_spectra.npy` | Spatial mean spectrum of each patch, shape `(N, C)`, when full-dataset exploration is enabled and figures are saved. Not a replacement for the pixel-resolved tensor. |
+| `dataset_metadata.json` | Dataset shape, dtype, class counts, reader settings and source paths. |
+| `figures/` | Optional patch, class, regional and registered-comparison figures and summaries. |
+| `execution_report.json`, `run_status.json`, `run.log` | Extraction and diagnostic-task results, status and execution log. |
+
+### Command line
+
+```bash
+python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.jsonc --check-inputs
+
+python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.jsonc
+
+# Regenerate diagnostic figures from the existing extracted dataset
+python spatialmirif/workflows/MIRHyperspectralDataset.py --config-json spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.jsonc --mode figures-only
 ```
 
-Or import after installing `spatialmirif`:
+### Python API
 
 ```python
 from spatialmirif.workflows import MIRHyperspectralDataset
-result = MIRHyperspectralDataset.RunFromConfig('spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.json')
+
+config = "spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.jsonc"
+print(MIRHyperspectralDataset.CheckInputs(config))
+result = MIRHyperspectralDataset.RunFromConfig(config)
+
+# Optional: regenerate diagnostic figures without extracting the tensor again
+# result = MIRHyperspectralDataset.RunFromConfig(config, mode="figures-only")
 ```
 
-# `spatialmirif` MIR Patch hyperspectra Preprocessing : direct JSON execution
+[Back to overview](#workflow-overview)
 
-```powershell
-python spatialmirif/workflows/MIRPatchSpectralPreprocessing.py --config-json spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.json --check-inputs
-python spatialmirif/workflows/MIRPatchSpectralPreprocessing.py --config-json spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.json
+---
+
+## 5. MIRPatchSpectralPreprocessing
+
+[Python implementation](MIRPatchSpectralPreprocessing.py) · [Annotated configuration](configs/config_MIR_patch_spectral_preprocessing.jsonc) · [Spectral processing algorithms](../MIRprocessing/)
+
+### Description
+
+Applies configurable baseline correction and smoothing independently to every MIR pixel spectrum in the raw hyperspectral patch tensor. The default combination is asymmetric least squares (AsLS) followed by Savitzky–Golay (SG) smoothing. Currently implemented choices are AsLS or no baseline correction, and Savitzky–Golay or no smoothing. The original spatial dimensions, spectral axis, labels and patch ordering are preserved; no spatial averaging or spectral normalization is applied to the training tensor.
+
+The workflow also computes conventional second derivatives in memory for scientific diagnostics, compares plaque and surrounding tissue spectra, and generates maximum-offset ratio images for selected examples. Diagnostic selections and display contrast do not alter the exported training data. No full second-derivative training cube or selected ratio NPY arrays are written.
+
+### Input files
+
+| Configuration key (`paths`) | Source | Contents and role |
+| --- | --- | --- |
+| `spectral_patches_npy` | Workflow 4, `spectral_patches.npy` | Raw hyperspectral tensor `(N,H,W,C)`. |
+| `patch_labels_npy` | Workflow 4, `patch_labels.npy` | Binary class labels in tensor order. |
+| `wavenumbers_cm1_npy` | Workflow 4, `wavenumbers_cm1.npy` | Spectral axis used for the preprocessing and diagnostics; strictly monotonic and uniformly spaced. |
+| `patch_index_csv` | Workflow 4, `patch_index.csv` | Patch IDs, labels, coordinates and original plaque IDs. |
+| `mir_positive_ids_nrrd` | Workflow 3, `11_annotations/MIR_positive_plaque_original_IDs.nrrd` | Target and other accepted plaque IDs on the MIR grid. |
+| `mir_protected_nrrd` | Workflow 3, `11_annotations/MIR_all_protected_regions.nrrd` | Protected candidate regions; supports conservative negative and regional checks. |
+| `mir_eligible_tissue_nrrd` | Workflow 3, `04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd` | Analysis-tissue mask before candidate protection, for diagnostic regional selection. |
+| `mir_measured_pixels_nrrd` | Workflow 3, `12_spectral_QC/MIR_spectrum_measured_pixels.nrrd` | Measured MIR pixels; validates patch coverage. |
+| `mir_reference_nrrd` | Upstream MIR registration | Aligned MIR reference with matching geometry; used to validate masks and visualize locations. |
+| `output_dir` | User-defined | Destination for the method-specific preprocessed dataset and diagnostics. |
+
+All nine input files are explicit; no Zarr access is needed in this workflow. The legacy `input_dir` / `patch_dataset_dir` schema is accepted for migration, but explicit paths are recommended. Do not mix the two schemas.
+
+### Important output files
+
+| File (default AsLS + SG) | Contents / downstream use |
+| --- | --- |
+| `spectral_patches_AsLS_SG.npy` | Final preprocessed pixel-resolved tensor `(N,H,W,C)`, in the same order as the raw tensor. |
+| `patch_mean_spectra_AsLS_SG.npy` | Preprocessed mean spectra `(N,C)` across spatial pixels. |
+| `patch_labels.npy`, `wavenumbers_cm1.npy`, `patch_index.csv` | Unchanged copies of labels, spectral axis and index. |
+| `selected_patches.csv` | Selected diagnostic patch IDs, class labels and array indices. |
+| `selected_patch_region_codes.npy` | Small diagnostic masks identifying target plaque, local and other tissue, other plaque IDs and candidate-negative central pixels. Not a training tensor. |
+| `local_spectral_pixel_selection.csv` | Diagnostic regional pixel counts and inclusion decisions. |
+| `selected_patch_region_mean_spectra.csv` | Regional mean spectra and variability for selected patches. |
+| `selected_patch_region_pixel_statistics.csv` | Regional pixel-count summaries. |
+| `full_dataset_patch_mean_spectra.csv` | Full-dataset class summaries derived from patch mean spectra for raw, preprocessed and derivative representations. |
+| `preprocessing_QC.csv` | Per-patch processing QC. |
+| `ratio_numerical_QC_*.csv`, `ratio_contrast_*.csv` | Ratio band selections, maximum offsets, numerical validity and display-contrast settings (when ratio imaging is enabled). |
+| `figures/` | Diagnostic locations, spectra, derivative maps, regional comparisons and ratio images. |
+| `dataset_metadata.json`, `preprocessing_parameters.json`, `resolved_config.json` | Output filenames, exact settings, source paths and processing provenance. |
+| `execution_report.json`, `run_status.json`, `run.log` | Execution summary, publication status and log. |
+
+The output method tag is automatic:
+
+| Baseline | Smoothing | Hyperspectral filename |
+| --- | --- | --- |
+| AsLS | SavitzkyGolay | `spectral_patches_AsLS_SG.npy` |
+| AsLS | None | `spectral_patches_AsLS.npy` |
+| None | SavitzkyGolay | `spectral_patches_SG.npy` |
+| None | None | `spectral_patches_Raw.npy` |
+
+Use the `preprocessed_file` and `preprocessed_mean_file` entries in `dataset_metadata.json` rather than hardcoding a filename for other method combinations. Different settings of the same method require distinct output directories. `copy_raw_cube` and `export_baseline_corrected` optionally export the raw and baseline-only tensors; both default to `false`.
+
+The conventional second derivative is computed from the final preprocessed spectra (not its negative). Raw and derivative mean NPY exports and selected ratio NPY exports are intentionally omitted. Diagnostic figures and CSV summaries are retained. For ratios, the default numerator is the mean over 1626–1634 cm⁻¹ and the denominator is the nearest channel to 1466 cm⁻¹. A separate numerator maximum is calculated across valid selected pixels for each representation (raw and preprocessed). The ratio is `(numerator - M) / (denominator - M)`; near-zero denominators are excluded. All configurable bands and display settings are explained in the JSONC file.
+
+### Command line
+
+```bash
+python spatialmirif/workflows/MIRPatchSpectralPreprocessing.py --config-json spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.jsonc --check-inputs
+
+python spatialmirif/workflows/MIRPatchSpectralPreprocessing.py --config-json spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.jsonc
 ```
 
-Or import after installing `spatialmirif`:
+### Python API
 
 ```python
 from spatialmirif.workflows import MIRPatchSpectralPreprocessing
-config = 'spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.json'
+
+config = "spatialmirif/workflows/configs/config_MIR_patch_spectral_preprocessing.jsonc"
 print(MIRPatchSpectralPreprocessing.CheckInputs(config))
 result = MIRPatchSpectralPreprocessing.RunFromConfig(config)
+print(result["preprocessed_file"])
 ```
 
-## Inputs
+**Safe publication:** the workflow writes to `<output_dir>.partial` and renames the directory to `<output_dir>` only after successful processing and diagnostics. Existing `.partial` or `.backup` directories block execution; inspect the status and log and archive interrupted results only after confirming the original process has stopped. This is not a resume implementation.
 
-The public configuration uses nine explicit input files and one output directory.
-The four dataset files come from Workflow 4: `spectral_patches_npy`,
-`patch_labels_npy`, `wavenumbers_cm1_npy`, and `patch_index_csv`.
-The four MIR annotation paths come from Workflow 3: `mir_positive_ids_nrrd`,
-`mir_protected_nrrd`, `mir_eligible_tissue_nrrd`, `mir_measured_pixels_nrrd`.
-`mir_reference_nrrd` is the aligned MIR reference. Paths are resolved relative to
-the configuration file, unless absolute. The actual input filenames need not
-match the standard output filenames. Old folder-based configurations are accepted
-for migration and resolved internally to explicit filenames; mixed schemas fail.
+[Back to overview](#workflow-overview)
 
-## Final arrays (default AsLS + SG)
+---
 
-- `spectral_patches_AsLS_SG.npy` (full preprocessed N,Y,X,C cube, original order)
-- `patch_mean_spectra_AsLS_SG.npy` (mean of all spatial pixels in each patch)
-- `patch_labels.npy`, `wavenumbers_cm1.npy`, `patch_index.csv` (unchanged input metadata)
-- `selected_patch_region_codes.npy` (small diagnostic masks, not a training cube)
+## Run all workflows for one section
 
-The method tag is automatic: `AsLS_SG`, `AsLS`, `SG`, or `Raw` for the currently
-implemented methods. The algorithm name and exact parameters are recorded in
-`dataset_metadata.json`, `resolved_config.json` and `preprocessing_parameters.json`.
-`dataset_metadata.json` provides `preprocessed_file` and `preprocessed_mean_file`.
-Different parameter sets with the same method tag should use separate output directories.
+After preparing five private JSONC files with consistent source and destination paths, the following Python runner executes the workflow classes in order. Update `config_dir` to the location of your configurations. Each workflow still performs its own input validation. The paths in later configurations must refer to the actual preceding outputs; paths are not automatically wired between workflows.
 
-The original raw dataset is unchanged. The optional `copy_raw_cube` and
-`export_baseline_corrected` flags remain available, defaulting to false.
-The second derivative is always conventional (not negative), calculated in RAM
-for each patch. Its full pixel cube is never allocated on disk. Only selected
-example derivative patches and per-patch derivative means are held in memory
-for diagnostics. Raw and derivative mean NPY exports and selected ratio NPY
-exports are removed. Numerical/contrast QC, regional spectral summaries and all
-existing figures are retained, including the derivative and ratio images. No
-second-derivative training cube is published; `derivative_file` is null.
+```python
+from pathlib import Path
 
-## Safe execution
+from spatialmirif.workflows import (
+    MIRIFAlignmentQCWorkflow,
+    IFPositivePlaqueDetection,
+    MIRPatchDataset,
+    MIRHyperspectralDataset,
+    MIRPatchSpectralPreprocessing,
+)
 
-Results are written to `<output_dir>.partial` and published by renaming that
-folder to `<output_dir>` on success. A pre-existing `.partial` or `.backup`
-folder blocks execution rather than silently deleting it. If an earlier run
-is still active, do not move or remove its files. Once it has stopped, inspect
-its status and logs and archive the old staging directory, or choose a fresh
-output directory. This is not a resume implementation. An existing complete
-output is protected by `overwrite_existing: false`; use a new directory for
-a comparison run. Existing outputs do not automatically migrate.
+config_dir = Path("/path/to/private/configs")
 
-The original data stay in Workflow 4 by default; set `copy_raw_cube: true` for a self-contained training dataset. Keep separate output directories for different method configurations.
+pipeline = [
+    (MIRIFAlignmentQCWorkflow, "config_MIR_IF_alignment_QC.jsonc"),
+    (IFPositivePlaqueDetection, "config_IF_positive_plaques_workflow.jsonc"),
+    (MIRPatchDataset, "config_MIR_patch_dataset.jsonc"),
+    (MIRHyperspectralDataset, "config_MIR_hyperspectral_dataset.jsonc"),
+    (MIRPatchSpectralPreprocessing, "config_MIR_patch_spectral_preprocessing.jsonc"),
+]
+
+results = {}
+for workflow, filename in pipeline:
+    print(f"RUNNING: {workflow.__name__}")
+    results[workflow.__name__] = workflow.RunFromConfig(config_dir / filename)
+```
+
+For independent runs, call only the desired workflow. Existing upstream results can be reused if their geometry, manifest, label order and provenance remain valid. This example deliberately does not skip existing outputs; see the rerun guidance below.
+
+## Machine learning dataset format
+
+The two primary datasets are the raw tensor produced by `MIRHyperspectralDataset` and the method-specific tensor produced by `MIRPatchSpectralPreprocessing`. They contain corresponding samples.
+
+| Array | Shape | Meaning |
+| --- | --- | --- |
+| Raw `spectral_patches.npy` | `(N,H,W,C)` | Raw MIR patch spectra. |
+| Preprocessed `spectral_patches_AsLS_SG.npy` | `(N,H,W,C)` | Baseline-corrected and smoothed MIR patch spectra. |
+| `patch_labels.npy` | `(N,)` | One binary label per patch. |
+| `wavenumbers_cm1.npy` | `(C,)` | Spectral channel coordinates. |
+| `patch_index.csv` | N rows | Patch identifiers, class labels and spatial coordinates. |
+
+`N` is the number of selected patches, `H` and `W` are their spatial dimensions (16 × 16 by default), and `C` is the number of spectral channels. Class `1` denotes an accepted IF-positive plaque patch; class `0` denotes a candidate-negative tissue patch, not proof of biological plaque absence. These are patch-level labels, not per-pixel ground truth. Positive patches may include surrounding tissue.
+
+### Load and verify paired datasets
+
+```python
+from pathlib import Path
+import json
+import numpy as np
+import pandas as pd
+
+raw_dir = Path("/path/to/raw_dataset")
+pre_dir = Path("/path/to/preprocessed_dataset")
+
+metadata = json.loads((pre_dir / "dataset_metadata.json").read_text())
+X_raw = np.load(raw_dir / "spectral_patches.npy", mmap_mode="r")
+X_pre = np.load(pre_dir / metadata["preprocessed_file"], mmap_mode="r")
+y = np.load(raw_dir / "patch_labels.npy", allow_pickle=False)
+axis = np.load(raw_dir / "wavenumbers_cm1.npy", allow_pickle=False)
+index = pd.read_csv(raw_dir / "patch_index.csv")
+
+assert X_raw.shape == X_pre.shape
+assert len(X_raw) == len(y) == len(index)
+assert X_raw.shape[-1] == len(axis)
+np.testing.assert_array_equal(y, np.load(pre_dir / "patch_labels.npy"))
+np.testing.assert_array_equal(axis, np.load(pre_dir / "wavenumbers_cm1.npy"))
+pd.testing.assert_frame_equal(index, pd.read_csv(pre_dir / "patch_index.csv"))
+
+print("Tensor shape:", X_raw.shape)
+print("Positive:", int((y == 1).sum()))
+print("Candidate-negative:", int((y == 0).sum()))
+```
+
+For comparative ML experiments, use identical training, validation and test partitions for the two representations. Where multiple sections or animals are available, group partitions by the appropriate biological unit to avoid spatial/biological leakage. These five workflows prepare datasets; they do not train or validate a classifier.
+
+## Reproducibility and reruns
+
+- Inspect each workflow's `run_status.json`, manifests and reports before consuming its outputs. A successful software run is not a substitute for inspection of scientific QC and registration metrics.
+- Set `overwrite_existing: false` to protect existing outputs. Use new output directories for different parameter sets or explicitly enable overwrite after review. Workflows do not automatically invalidate downstream datasets when upstream selection or settings change.
+- Workflow 3 must complete full spectral QC for the complete chain. Workflow 4 may report `partial_success` when optional diagnostics fail and continuation is enabled; inspect the report rather than treating this as unqualified success.
+- Workflow 4 stages its tensor in `spectral_patches.partial.npy` during extraction. Workflow 5 stages its entire result directory using `.partial`. Neither provides automatic resume from an interrupted extraction/processing run.
+- Keep the annotated configuration, effective settings, source provenance and generated metadata with each experiment. All parameter documentation is maintained in the linked JSONC templates; the workflow implementations remain the authoritative source of validation and behavior.
+- Run the package tests with `python -m pytest -q` after an installation or update. Synthetic tests do not require confidential experimental data.
+
+[Back to overview](#workflow-overview)
