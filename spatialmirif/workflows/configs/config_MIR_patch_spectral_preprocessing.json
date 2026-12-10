@@ -2,8 +2,14 @@
   "$schema_version": 1,
   "sample_name": "example",
   "paths": {
-    "input_dir": "./workflow4_raw",
-    "patch_dataset_dir": "./workflow3_patches",
+    "spectral_patches_npy": "./workflow4_raw/spectral_patches.npy",
+    "patch_labels_npy": "./workflow4_raw/patch_labels.npy",
+    "wavenumbers_cm1_npy": "./workflow4_raw/wavenumbers_cm1.npy",
+    "patch_index_csv": "./workflow4_raw/patch_index.csv",
+    "mir_positive_ids_nrrd": "./workflow3_patches/11_annotations/MIR_positive_plaque_original_IDs.nrrd",
+    "mir_protected_nrrd": "./workflow3_patches/11_annotations/MIR_all_protected_regions.nrrd",
+    "mir_eligible_tissue_nrrd": "./workflow3_patches/04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd",
+    "mir_measured_pixels_nrrd": "./workflow3_patches/12_spectral_QC/MIR_spectrum_measured_pixels.nrrd",
     "mir_reference_nrrd": "./MIR_reference.nrrd",
     "output_dir": "./workflow5_AsLS_SG"
   },

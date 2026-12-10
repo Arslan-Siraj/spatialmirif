@@ -1,7 +1,21 @@
-"""Workflow 5: preserve raw MIR patches, generate preprocessed and d2 cubes.
+"""Workflow 5: preprocess extracted MIR patches and generate scientific diagnostics.
 
+Inputs are explicit files from Workflows 3 and 4. The final hyperspectral cube
+is named after the selected baseline/smoothing methods. Conventional second
+derivatives are computed in memory for analysis only (no derivative cube).
+The numerical kernels remain in MIRprocessing. Results are published from a
+.partial directory only after successful completion.
 """
 from __future__ import annotations
+
+# Support direct script execution, consistently with MIRPatchDataset.py.
+if __name__ == '__main__' and not __package__:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _repo_root = str(_Path(__file__).resolve().parents[2])
+    if _repo_root not in _sys.path:
+        _sys.path.insert(0, _repo_root)
+    __package__ = 'spatialmirif.workflows'
 
 import argparse
 import copy
@@ -45,11 +59,53 @@ DEFAULTS = {
                        'individual_positive_figures': True, 'combined_positive_figures': True,
                        'figure_formats': ['png', 'pdf'], 'dpi': 600}
 }
-REQUIRED_FILES = ('spectral_patches.npy', 'patch_labels.npy', 'wavenumbers_cm1.npy', 'patch_index.csv')
+# Keys are explicit input filenames; values are the standard Workflow 4 names.
+DATASET_FILES = {
+    'spectral_patches_npy': 'spectral_patches.npy',
+    'patch_labels_npy': 'patch_labels.npy',
+    'wavenumbers_cm1_npy': 'wavenumbers_cm1.npy',
+    'patch_index_csv': 'patch_index.csv',
+}
+REQUIRED_FILES = tuple(DATASET_FILES.values())
 ANNOTATIONS = {'ids': '11_annotations/MIR_positive_plaque_original_IDs.nrrd',
                'protected': '11_annotations/MIR_all_protected_regions.nrrd',
                'tissue': '04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd',
                'measured': '12_spectral_QC/MIR_spectrum_measured_pixels.nrrd'}
+ANNOTATION_PATH_KEYS = {
+    'ids': 'mir_positive_ids_nrrd',
+    'protected': 'mir_protected_nrrd',
+    'tissue': 'mir_eligible_tissue_nrrd',
+    'measured': 'mir_measured_pixels_nrrd',
+}
+INPUT_PATH_KEYS = (*DATASET_FILES, *ANNOTATION_PATH_KEYS.values(), 'mir_reference_nrrd')
+
+
+def _resolve_input_paths(supplied, config_dir):
+    """Resolve explicit file paths; accept the old directory format for migration."""
+    if not isinstance(supplied, dict):
+        raise ValueError('paths must be an object')
+    explicit = set(INPUT_PATH_KEYS) | {'output_dir'}
+    legacy = {'input_dir', 'patch_dataset_dir', 'mir_reference_nrrd', 'output_dir'}
+    if set(supplied) not in (explicit, legacy):
+        raise ValueError(f'paths must contain exactly {sorted(explicit)}; '
+                         'do not mix legacy directories with explicit paths')
+    resolved = {}
+    for key, value in supplied.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f'Invalid path {key}')
+        item = Path(value).expanduser()
+        resolved[key] = str((config_dir / item).resolve())
+    if set(resolved) == legacy:
+        # Legacy configurations are normalized to the explicit schema. All
+        # resolved_config.json files therefore record the actual input files.
+        source = Path(resolved.pop('input_dir'))
+        patch = Path(resolved.pop('patch_dataset_dir'))
+        for key, filename in DATASET_FILES.items():
+            resolved[key] = str((source / filename).resolve())
+        for key, filename in ANNOTATIONS.items():
+            resolved[ANNOTATION_PATH_KEYS[key]] = str((patch / filename).resolve())
+    return resolved
+
 
 
 def _json(path, value):
@@ -97,15 +153,7 @@ def read_config(path):
     cfg['sample_name'] = supplied['sample_name']
     if not isinstance(cfg['sample_name'], str) or not cfg['sample_name'].strip():
         raise ValueError('sample_name required')
-    cfg['paths'] = {}
-    required = {'input_dir', 'patch_dataset_dir', 'mir_reference_nrrd', 'output_dir'}
-    if set(supplied['paths']) != required:
-        raise ValueError(f'paths must contain exactly {sorted(required)}')
-    for key, value in supplied['paths'].items():
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f'Invalid path {key}')
-        p = Path(value).expanduser()
-        cfg['paths'][key] = str((path.parent / p).resolve())
+    cfg['paths'] = _resolve_input_paths(supplied['paths'], path.parent)
     p, a, r, o = (cfg[k] for k in ('preprocessing', 'spectral_analysis', 'ratio_imaging', 'output_options'))
     _method(p['baseline'], BASELINES, 'baseline')
     _method(p['smoothing'], SMOOTHERS, 'smoothing')
@@ -154,6 +202,12 @@ def preprocessing_name(cfg):
     return ' + '.join('SG' if m == 'SavitzkyGolay' else m for m in methods if m != 'None') or 'No preprocessing'
 
 
+def preprocessing_tag(cfg):
+    """Stable filename identifier; use the actual method names, not parameters."""
+    name = preprocessing_name(cfg)
+    return 'Raw' if name == 'No preprocessing' else name.replace(' + ', '_')
+
+
 def process_batch(data, axis, cfg, *, return_corrected=False):
     """Use package kernels, no duplication; always derive conventional d²/dν²."""
     p = cfg['preprocessing']
@@ -173,11 +227,11 @@ def process_batch(data, axis, cfg, *, return_corrected=False):
 
 
 def load_dataset(cfg):
-    root = Path(cfg['paths']['input_dir'])
-    X = np.load(root / REQUIRED_FILES[0], mmap_mode='r', allow_pickle=False)
-    labels = np.load(root / REQUIRED_FILES[1], allow_pickle=False)
-    axis = np.load(root / REQUIRED_FILES[2], allow_pickle=False).astype(float)
-    idx = pd.read_csv(root / REQUIRED_FILES[3])
+    paths = cfg['paths']
+    X = np.load(paths['spectral_patches_npy'], mmap_mode='r', allow_pickle=False)
+    labels = np.load(paths['patch_labels_npy'], allow_pickle=False)
+    axis = np.load(paths['wavenumbers_cm1_npy'], allow_pickle=False).astype(float)
+    idx = pd.read_csv(paths['patch_index_csv'])
     if X.ndim != 4 or any(n <= 0 for n in X.shape) or X.dtype.kind != 'f' or axis.ndim != 1 or X.shape[-1] != len(axis):
         raise ValueError('Expected floating N,Y,X,C dataset with matching spectral axis')
     if labels.shape != (len(X),) or len(idx) != len(X) or not np.isin(labels, [0,1]).all() or not np.array_equal(idx['label'].to_numpy(), labels):
@@ -215,9 +269,9 @@ def read_annotations(cfg):
             raise ValueError('Expected scalar 2D/single-slice MIR image')
         return arr
     result = {'reference': as2d(ref)}
-    root = Path(cfg['paths']['patch_dataset_dir'])
-    for key, name in ANNOTATIONS.items():
-        im = sitk.ReadImage(str(root / name))
+    for key, path_key in ANNOTATION_PATH_KEYS.items():
+        name = cfg['paths'][path_key]
+        im = sitk.ReadImage(name)
         if im.GetDimension() != ref.GetDimension() or im.GetSize() != ref.GetSize():
             raise ValueError(f'MIR geometry size mismatch: {name}')
         for getter in ('GetOrigin','GetSpacing','GetDirection'):
@@ -288,16 +342,22 @@ def prepare_examples(cfg, labels, idx, annotations, shape):
 
 
 def _check_paths(cfg):
-    p = cfg['paths']; source = Path(p['input_dir']); out = Path(p['output_dir']); patch = Path(p['patch_dataset_dir'])
-    # Never overwrite an input directory or one of its ancestors/descendants.
-    for root in (source, patch):
-        if out == root or out in root.parents or root in out.parents:
-            raise ValueError('Output directory must be separate from input datasets')
-    if out == Path(p['mir_reference_nrrd']) or out in Path(p['mir_reference_nrrd']).parents:
-        raise ValueError('Output would contain input reference')
-    required = [source/f for f in REQUIRED_FILES] + [patch/f for f in ANNOTATIONS.values()] + [Path(p['mir_reference_nrrd'])]
+    p = cfg['paths']
+    out = Path(p['output_dir'])
+    required = [Path(p[key]) for key in INPUT_PATH_KEYS]
     missing = [str(x) for x in required if not x.is_file()]
-    if missing: raise FileNotFoundError('Missing input files:\n'+'\n'.join(missing))
+    if missing:
+        raise FileNotFoundError('Missing input files:\n' + '\n'.join(missing))
+    # The output, staging and backup directories may never contain any input.
+    # Inputs can live in independently chosen directories, with arbitrary names.
+    destinations = (out, out.with_name(out.name + '.partial'),
+                    out.with_name(out.name + '.backup'))
+    for dest in destinations:
+        for source in required:
+            if dest == source or dest in source.parents or source in dest.parents:
+                raise ValueError(f'Output directory would overlap input file: {source}')
+        if dest.is_symlink():
+            raise ValueError(f'Output/staging/backup must not be a symlink: {dest}')
     return required
 
 
@@ -537,7 +597,6 @@ def diagnostics(cfg,out,axis,examples,reference,labels,full_means):
         ratios,audit,contrasts,tag,label=compute_ratios(axis,examples,cfg)
         pd.DataFrame(audit).to_csv(out/f'ratio_numerical_QC_{tag}.csv',index=False)
         pd.DataFrame(contrasts).to_csv(out/f'ratio_contrast_{tag}.csv',index=False)
-        for key,(imgs,limits) in ratios.items():np.save(out/f'selected_ratio_{key}_{tag}.npy',np.stack(imgs))
         if draw:
             fig,axs=plt.subplots(len(examples),2,figsize=(9,2.6*len(examples)),squeeze=False,constrained_layout=True)
             for col,(key,(imgs,limits)) in enumerate(ratios.items()):
@@ -569,14 +628,24 @@ def diagnostics(cfg,out,axis,examples,reference,labels,full_means):
 def run(config_json, *, check_only=False):
     cfg = read_config(config_json)
     files = _check_paths(cfg)
+    config_file = Path(config_json).expanduser().resolve()
+    output = Path(cfg['paths']['output_dir'])
+    for dest in (output, output.with_name(output.name+'.partial'), output.with_name(output.name+'.backup')):
+        if dest == config_file or dest in config_file.parents:
+            raise ValueError('Output directory would contain the input configuration file')
     X, labels, axis, idx = load_dataset(cfg)
     annotations = read_annotations(cfg)
     examples = prepare_examples(cfg, labels, idx, annotations, X.shape[1:3])
     validate_analysis_axis(axis, cfg)
     out = Path(cfg['paths']['output_dir']); opts = cfg['output_options']; p = cfg['preprocessing']
+    tag = preprocessing_tag(cfg)
+    preprocessed_file = f'spectral_patches_{tag}.npy'
+    preprocessed_mean_file = f'patch_mean_spectra_{tag}.npy'
     info = dict(sample_name=cfg['sample_name'], shape=list(X.shape), positive=int((labels==1).sum()),
                 candidate_negative=int((labels==0).sum()), preprocessing=preprocessing_name(cfg),
-                second_derivative='conventional d²/dν² of preprocessed spectrum', output_dir=str(out))
+                preprocessing_tag=tag, preprocessed_file=preprocessed_file,
+                second_derivative='conventional d²/dν² of preprocessed spectrum (diagnostics only)',
+                output_dir=str(out))
     if check_only: return {'status':'inputs_validated', **info, 'required_files':[str(x) for x in files]}
     if out.exists() and not opts['overwrite_existing']: raise FileExistsError(f'Output already exists: {out}')
     if out.exists() and not out.is_dir(): raise ValueError('Output path is not a directory')
@@ -586,26 +655,28 @@ def run(config_json, *, check_only=False):
     status = {'status':'running', 'started_utc':_now(), **info}
     _json(stage/'run_status.json', status)
     _json(stage/'resolved_config.json', cfg)
-    pre = d2 = bc_store = None
-    logger = logging.getLogger(f'spatialmirif.workflows.PatchSpectralPreprocessing.{id(stage)}')
+    pre = bc_store = None
+    logger = logging.getLogger(f'spatialmirif.workflows.MIRPatchSpectralPreprocessing.{id(stage)}')
     logger.setLevel(logging.INFO); logger.propagate = False
     handler = logging.FileHandler(stage/'run.log', encoding='utf-8')
     handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
     logger.addHandler(handler)
     logger.info('START | %s | shape=%s | %s', cfg['sample_name'], X.shape, preprocessing_name(cfg))
     try:
-        shape = X.shape; dtype = p['dtype']; source = Path(cfg['paths']['input_dir'])
-        pre = np.lib.format.open_memmap(stage/'spectral_patches_preprocessed.npy', mode='w+', dtype=dtype, shape=shape)
-        d2 = np.lib.format.open_memmap(stage/'spectral_patches_second_derivative.npy', mode='w+', dtype=dtype, shape=shape)
+        shape = X.shape; dtype = p['dtype']; paths = cfg['paths']
+        pre = np.lib.format.open_memmap(stage/preprocessed_file, mode='w+', dtype=dtype, shape=shape)
         if opts['export_baseline_corrected']:
             bc_store = np.lib.format.open_memmap(stage/'spectral_patches_baseline_corrected.npy', mode='w+', dtype=dtype, shape=shape)
         example_bc = {e['i']: np.empty(shape[1:], dtype=dtype) for e in examples}
+        example_d2 = {}  # Only the selected example derivative patches are retained.
         raw_means = np.empty((len(X), len(axis)), np.float64)
         pre_means = np.empty_like(raw_means); d2_means = np.empty_like(raw_means)
         batch = p['batch_size']; qc = []
         for i in _progress(range(len(X)), opts['show_progress']):
             flat = np.asarray(X[i]).reshape(-1, len(axis))
-            a = pre[i].reshape(flat.shape); b = d2[i].reshape(flat.shape)
+            a = pre[i].reshape(flat.shape)
+            # One derivative patch in RAM, not an N × H × W × C disk array.
+            b = np.empty(flat.shape, dtype=dtype)
             try:
                 for start in range(0,len(flat),batch):
                     sl = slice(start,start+batch)
@@ -617,32 +688,38 @@ def run(config_json, *, check_only=False):
             except Exception as exc: raise ValueError(f'Preprocessing failed for {idx.iloc[i].patch_id}: {exc}') from exc
             raw_means[i] = flat.mean(0,dtype=np.float64); pre_means[i] = a.mean(0,dtype=np.float64); d2_means[i] = b.mean(0,dtype=np.float64)
             qc.append(dict(patch_id=idx.iloc[i].patch_id, label=int(labels[i]), pixels=len(flat), status='PASS'))
+            if i in example_bc:
+                example_d2[i] = b.reshape(shape[1:])
             del a,b
             if (i+1)%100==0 or i+1==len(X):
-                pre.flush(); d2.flush()
+                pre.flush()
                 if bc_store is not None: bc_store.flush()
                 logger.info('PROCESSED | %d/%d patches', i+1, len(X))
                 status['completed_patches'] = i+1; _json(stage/'run_status.json',status)
                 if opts['show_progress']: print(f'Processed {i+1}/{len(X)} patches', flush=True)
-        pre.flush(); d2.flush()
+        pre.flush()
         if bc_store is not None:
             bc_store.flush(); del bc_store; bc_store=None
-        for f in REQUIRED_FILES[1:]: shutil.copy2(source/f, stage/f)
-        if opts['copy_raw_cube']: shutil.copy2(source/REQUIRED_FILES[0],stage/REQUIRED_FILES[0])
-        for k, arr in [('raw',raw_means),('preprocessed',pre_means),('second_derivative',d2_means)]: np.save(stage/f'patch_mean_spectra_{k}.npy',arr)
+        for key, filename in DATASET_FILES.items():
+            if key != 'spectral_patches_npy' or opts['copy_raw_cube']:
+                shutil.copy2(paths[key], stage/filename)
+        # Raw and second derivative patch means are used by diagnostics in RAM.
+        np.save(stage/preprocessed_mean_file, pre_means)
         pd.DataFrame(qc).to_csv(stage/'preprocessing_QC.csv',index=False)
         for e in examples:
-            i = e['i']; e.update(raw=np.asarray(X[i]),bc=example_bc[i],pre=np.asarray(pre[i]),d2=np.asarray(d2[i]))
+            i = e['i']; e.update(raw=np.asarray(X[i]),bc=example_bc[i],pre=np.asarray(pre[i]),d2=example_d2[i])
         logger.info('DIAGNOSTICS | selected examples=%d', len(examples))
         result = diagnostics(cfg,stage,axis,examples,annotations['reference'],labels,{'raw':raw_means,'pre':pre_means,'d2':d2_means})
         for e in examples:
             for k in ('raw','bc','pre','d2'): e.pop(k,None)
-        del pre,d2; pre=d2=None
+        del pre; pre=None
         # File names relative to output; source raw path remains explicit when not copied.
-        info.update(dtype=dtype, raw_source=str(source/REQUIRED_FILES[0]), raw_copied=opts['copy_raw_cube'],
-                    preprocessed_file='spectral_patches_preprocessed.npy', derivative_file='spectral_patches_second_derivative.npy',
+        info.update(dtype=dtype, raw_source=paths['spectral_patches_npy'], raw_copied=opts['copy_raw_cube'],
+                    preprocessed_mean_file=preprocessed_mean_file, derivative_file=None,
+                    second_derivative_exported=False, ratio_arrays_exported=False,
                     baseline_corrected_file='spectral_patches_baseline_corrected.npy' if opts['export_baseline_corrected'] else None,
-                    operation_order=['baseline','smoothing','conventional second derivative of stored preprocessed values'],
+                    operation_order=['baseline','smoothing'],
+                    diagnostic_operation_order=['conventional second derivative of stored preprocessed values'],
                     intermediate_dtype=dtype,
                     spatial_averaging=False, normalization='none', spectral_axis_units='cm^-1',
                     source_files=[str(x) for x in files],

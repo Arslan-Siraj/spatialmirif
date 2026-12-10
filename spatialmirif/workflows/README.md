@@ -89,18 +89,50 @@ print(MIRPatchSpectralPreprocessing.CheckInputs(config))
 result = MIRPatchSpectralPreprocessing.RunFromConfig(config)
 ```
 
-- `preprocessing.baseline.method`: `AsLS` or `None`. Parameters for AsLS: `lam`, `p`, `niter`. The method registry is the extension point for a future RubberBand implementation in the core `BaselineCorrection` class. RubberBand is not currently available and an attempt to choose it raises an explicit error. The workflow does not claim support for the unimplemented TopHat/Median/Gaussian algorithms either.
-- `preprocessing.smoothing.method`: `SavitzkyGolay` or `None`; set `window_length`, `polyorder`, `mode`. For `None`, remove method-specific parameters or use `{}`. Unknown keys fail rather than being ignored.
-- `preprocessing.second_derivative`: `window_length`, `polyorder`, `mode`. **Always calculated**, including when either other method is disabled. Conventional d²A/dν² (not its negative) on the final preprocessed spectra using physical spectral spacing. No normalization. Intermediate arrays cast to chosen `dtype` before next operation, matching the tutorial's float32 pipeline. Requires finite, strictly monotonic and uniformly spaced spectral channels. No automatic resampling.
-- `spectral_analysis`: number of diagnostic examples per class, seed, local Euclidean radius (3 px), number of valid central negative pixels (15 per patch), minimum region pixels (3), spectral zoom ranges, map wavenumbers, reference bands, individual spectra and standard deviation display. All valid target plaque pixels used. Local and remaining unlabelled tissue exclude other accepted IDs; default does not exclude other protected but unlabelled tissue, matching tutorial. Set `exclude_protected_surrounding: true` to exclude it. Regions with too few pixels are recorded but omitted from spectral means. Candidate-negative labels and unlabelled pixels are not proof of absence of plaque.
-- `ratio_imaging`: mean numerator interval, nearest denominator channel, median half-width or percentiles (`median_half_width: null`), gamma, manual limits, denominator epsilon, common or per-patch contrast. Raw and processed maximum-offset ratios only. M is a separate common maximum per representation across the selected examples' valid pixels, not the full section. All valid pixels used, not only regional selections. Ratio values and audit metadata are saved; clipping affects display only.
-- `output_options`: optional raw copy and baseline-corrected cube export, save/show figures, progress, per-positive and combined plots, figure formats and dpi. Default 600 dpi PNG/PDF matches tutorial; choose 300 dpi for lower memory and file size. Use `save_figures: false` to skip figure rendering (numerical diagnostic CSV/NPY outputs still generated). Default overwrite is false; with true, a successful run replaces the entire previous output directory. Never use an input directory as output. A failed run leaves a `.partial` directory for inspection and does not publish an incomplete dataset; inspect/remove or rename that directory before retrying. Previous output is preserved until new results are ready.
+## Inputs
 
-## Main outputs
+The public configuration uses nine explicit input files and one output directory.
+The four dataset files come from Workflow 4: `spectral_patches_npy`,
+`patch_labels_npy`, `wavenumbers_cm1_npy`, and `patch_index_csv`.
+The four MIR annotation paths come from Workflow 3: `mir_positive_ids_nrrd`,
+`mir_protected_nrrd`, `mir_eligible_tissue_nrrd`, `mir_measured_pixels_nrrd`.
+`mir_reference_nrrd` is the aligned MIR reference. Paths are resolved relative to
+the configuration file, unless absolute. The actual input filenames need not
+match the standard output filenames. Old folder-based configurations are accepted
+for migration and resolved internally to explicit filenames; mixed schemas fail.
 
-- `spectral_patches_preprocessed.npy` and `spectral_patches_second_derivative.npy`, same `(N,H,W,C)` shape and row order as raw. Baseline-only and raw copies optional. All patch pixels processed regardless of annotation masks.
-- Exact copies of labels, patch index and wavenumbers. Raw input path and chosen methods recorded in `dataset_metadata.json`. `resolved_config.json`, `preprocessing_parameters.json`, `execution_report.json`, `run_status.json`, `run.log`, per-patch QC, patch mean arrays.
-- `selected_patches.csv`, `selected_patch_region_codes.npy` (0 excluded, 1 target, 2 local, 3 other accepted ID, 4 other unlabelled, 5 negative centre), regional pixel counts, selected and full-dataset spectral statistics, offset ratio arrays and contrast/QC CSVs with requested and actual spectral channels.
-- `figures/`: whole-tissue example locations, single target pixel, region maps, individual positive patch spectral figures, combined positive patch zoom figures, group-level spectra (full range, 1500–1750, 1600–1700 by default), full-dataset means, spatial maps (raw, baseline corrected, preprocessed and second derivative), offset ratio comparison and positive plaque outline views. No standalone negative-patch spectral figures. Combined means equally weight patch means; shading is between-patch SD. Individual plots show within-region pixel SD.
+## Final arrays (default AsLS + SG)
+
+- `spectral_patches_AsLS_SG.npy` (full preprocessed N,Y,X,C cube, original order)
+- `patch_mean_spectra_AsLS_SG.npy` (mean of all spatial pixels in each patch)
+- `patch_labels.npy`, `wavenumbers_cm1.npy`, `patch_index.csv` (unchanged input metadata)
+- `selected_patch_region_codes.npy` (small diagnostic masks, not a training cube)
+
+The method tag is automatic: `AsLS_SG`, `AsLS`, `SG`, or `Raw` for the currently
+implemented methods. The algorithm name and exact parameters are recorded in
+`dataset_metadata.json`, `resolved_config.json` and `preprocessing_parameters.json`.
+`dataset_metadata.json` provides `preprocessed_file` and `preprocessed_mean_file`.
+Different parameter sets with the same method tag should use separate output directories.
+
+The original raw dataset is unchanged. The optional `copy_raw_cube` and
+`export_baseline_corrected` flags remain available, defaulting to false.
+The second derivative is always conventional (not negative), calculated in RAM
+for each patch. Its full pixel cube is never allocated on disk. Only selected
+example derivative patches and per-patch derivative means are held in memory
+for diagnostics. Raw and derivative mean NPY exports and selected ratio NPY
+exports are removed. Numerical/contrast QC, regional spectral summaries and all
+existing figures are retained, including the derivative and ratio images. No
+second-derivative training cube is published; `derivative_file` is null.
+
+## Safe execution
+
+Results are written to `<output_dir>.partial` and published by renaming that
+folder to `<output_dir>` on success. A pre-existing `.partial` or `.backup`
+folder blocks execution rather than silently deleting it. If an earlier run
+is still active, do not move or remove its files. Once it has stopped, inspect
+its status and logs and archive the old staging directory, or choose a fresh
+output directory. This is not a resume implementation. An existing complete
+output is protected by `overwrite_existing: false`; use a new directory for
+a comparison run. Existing outputs do not automatically migrate.
 
 The original data stay in Workflow 4 by default; set `copy_raw_cube: true` for a self-contained training dataset. Keep separate output directories for different method configurations.
