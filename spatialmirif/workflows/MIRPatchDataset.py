@@ -5,13 +5,13 @@ No IF-detection runner, automatic run discovery, or timestamped subfolders.
 
 From the repository root::
 
-    python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/S1_N3_MIR_patch_dataset.json --check-inputs
-    python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/S1_N3_MIR_patch_dataset.json
+    python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc --check-inputs
+    python spatialmirif/workflows/MIRPatchDataset.py --config-json spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc
 
 Or::
 
     from spatialmirif.workflows.MIRPatchDataset import MIRPatchDataset
-    result = MIRPatchDataset.RunFromConfig('spatialmirif/workflows/configs/S1_N3_MIR_patch_dataset.json')
+    result = MIRPatchDataset.RunFromConfig('spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc')
 """
 from __future__ import annotations
 
@@ -43,6 +43,7 @@ PATH_NAMES = (
     'if_all_candidates_csv', 'if_analysis_tissue_nrrd',
     'if_manual_exclusion_nrrd', 'if_triangle_positive_nrrd',
     'if_all_log_candidates_nrrd', 'mir_zarr', 'mir_info', 'output_dir',
+    'if_reference_nrrd',  # optional aligned IF intensities, overlay only
 )
 REQUIRED_IMAGE_NAMES = PATH_NAMES[:8]
 PARAMETER_DEFAULTS = {
@@ -66,6 +67,7 @@ PARAMETER_DEFAULTS = {
     'zarr_image_normalization': 'None',
     'zarr_spectral_selection': 'Nearest',
     'zarr_tolerance': 0.0,
+    'patch_overlay': {},  # resolved/validated against the overlay module defaults
 }
 OPTION_DEFAULTS = {
     'run_label': 'S1_N3_patch_dataset',
@@ -76,6 +78,7 @@ OPTION_DEFAULTS = {
     'run_full_spectral_qc': False,
     'export_training_spectra': False,
     'export_size_excluded_spectra': False,
+    'generate_patch_overlays': False,
 }
 
 
@@ -103,7 +106,7 @@ def _resolve_path(value, config_dir):
 
 
 def read_config(config_json):
-    """Read strict JSON, with explicit defaults recorded in effective settings."""
+    """Read JSON/JSONC, with explicit defaults recorded in effective settings."""
     path = Path(config_json).expanduser().resolve()
     from spatialmirif.workflows.config_io import load_config
     data = load_config(path)
@@ -127,10 +130,12 @@ def read_config(config_json):
     for key in (*REQUIRED_IMAGE_NAMES, 'output_dir'):
         if not isinstance(paths.get(key), str) or not paths[key].strip():
             raise ValueError(f'paths.{key} must be a nonempty path string')
-    for key in ('mir_zarr', 'mir_info'):
+    for key in ('mir_zarr', 'mir_info', 'if_reference_nrrd'):
         if paths.get(key) is not None and (not isinstance(paths[key], str) or not paths[key].strip()):
             raise ValueError(f'paths.{key} must be a nonempty path string or null')
     p = PARAMETER_DEFAULTS | data['parameters']
+    from spatialmirif.patches.overlays import validate_overlay_settings
+    p['patch_overlay'] = validate_overlay_settings(p['patch_overlay'])
     o = OPTION_DEFAULTS | data['output_options']
     for name in OPTION_DEFAULTS:
         if name != 'run_label' and not isinstance(o[name], bool):
@@ -161,6 +166,8 @@ def read_config(config_json):
         for name in ('mir_zarr', 'mir_info'):
             if not paths.get(name):
                 raise ValueError(f'paths.{name} required for full-spectral QC')
+    if o['generate_patch_overlays'] and not (o['run_full_spectral_qc'] and o['save_figures']):
+        raise ValueError('generate_patch_overlays requires run_full_spectral_qc=true and save_figures=true')
     if (o['export_training_spectra'] or o['export_size_excluded_spectra']) and not o['run_full_spectral_qc']:
         raise ValueError('Spectral array exports require run_full_spectral_qc=true')
     return {'$schema_version': SCHEMA_VERSION, 'sample_name': data['sample_name'],
@@ -182,6 +189,11 @@ def check_inputs(config, *, config_json=None):
             missing.append(f'mir_info: {info}')
         required['mir_zarr'] = zarr
         required['mir_info'] = info
+    if config['output_options']['generate_patch_overlays'] and paths.get('if_reference_nrrd'):
+        if_ref = _resolve_path(paths['if_reference_nrrd'], root)
+        if not if_ref.is_file():
+            missing.append(f'if_reference_nrrd: {if_ref}')
+        required['if_reference_nrrd'] = if_ref
     if missing:
         raise FileNotFoundError('Missing input files/folders:\n  ' + '\n  '.join(missing))
     output = _resolve_path(paths['output_dir'], root)
@@ -726,7 +738,15 @@ def run_section(config_json, *, config=None):
             logger.warning('B3-C1 SKIPPED | Raw Zarr-to-aligned-MIR pixel indexing has not been confirmed; '
                            'spatial patches/annotations were created, but no full-spectral training manifest.')
 
-        # C2 — top-level output pointers for downstream modelling/prediction.
+        # C2 — optional visualization of final, unchanged patch categories.
+        overlay_report = None
+        if opts['generate_patch_overlays']:
+            from spatialmirif.patches.overlays import generate_patch_overlays
+            logger.info('C2 | Whole-section raw maximum-offset ratio and IF patch overlays')
+            overlay_report = generate_patch_overlays(config, inputs, root, overwrite=opts['overwrite_existing'])
+            logger.info('C2 | Patch overlays complete: %s', overlay_report['output_dir'])
+
+        # C3 — top-level output pointers for downstream modelling/prediction.
         counts={
             'IF_accepted_original_IDs':len(accepted_ids),
             'IF_excluded_original_IDs':len(excluded_ids),
@@ -776,6 +796,9 @@ def run_section(config_json, *, config=None):
                     if spectral_checked is not None else None,
                 'positive_negative_spectral_QC_csv':str(root/'12_spectral_QC'/'positive_negative_full_spectral_QC.csv')
                     if spectral_checked is not None else None,
+                'patch_overlay_report_json': str(root/'15_patch_overlays'/'overlay_report.json')
+                    if overlay_report is not None else None,
+                'patch_overlay_dir': overlay_report['output_dir'] if overlay_report is not None else None,
                 'spectral_array_dir':str(root/'13_spectral_arrays')
                     if opts['export_training_spectra'] or opts['export_size_excluded_spectra'] else None,
             },
@@ -808,6 +831,31 @@ def run_section(config_json, *, config=None):
         _close_logger(logger)
 
 
+def run_patch_overlays(config_json, *, overwrite=False):
+    """Use a completed patch dataset; write only the dedicated overlay stage."""
+    from spatialmirif.patches.overlays import generate_patch_overlays
+    config = read_config(config_json)
+    config['output_options']['generate_patch_overlays'] = True
+    if not config['output_options']['run_full_spectral_qc']:
+        raise ValueError('Patch overlays require run_full_spectral_qc=true in the configuration')
+    if not config['output_options']['save_figures']:
+        raise ValueError('Patch overlays require save_figures=true')
+    checked = check_inputs(config, config_json=config_json)
+    root = Path(checked['output_dir'])
+    status = json.loads((root/'run_status.json').read_text(encoding='utf-8'))
+    if status.get('status') != 'success' or not status.get('full_spectral_QC_completed'):
+        raise ValueError('A successful MIRPatchDataset run with full spectral QC is required')
+    if status.get('sample_name') != config['sample_name']:
+        raise ValueError('Existing patch dataset belongs to another sample')
+    # Reject a different source cube/reference/INFO file, even if shapes match.
+    manifest = json.loads((root/'output_manifest.json').read_text(encoding='utf-8'))
+    original = manifest.get('input_paths', {})
+    for key in ('mir_zarr', 'mir_info', 'mir_reference_nrrd', 'if_accepted_ids_nrrd'):
+        if not original.get(key) or Path(original[key]).resolve() != Path(checked['inputs'][key]).resolve():
+            raise ValueError(f'Existing dataset source differs from configuration: {key}')
+    return generate_patch_overlays(config, checked['inputs'], root, overwrite=overwrite)
+
+
 class MIRPatchDataset:
     """Orchestrate independent spatialmirif.patches modules for one section."""
 
@@ -815,18 +863,34 @@ class MIRPatchDataset:
     def RunFromConfig(cls, config_json):
         return run_section(config_json)
 
+    @classmethod
+    def GeneratePatchOverlays(cls, config_json, *, overwrite=False):
+        """Generate stage 15 without rerunning patch selection or spectral QC."""
+        return run_patch_overlays(config_json, overwrite=overwrite)
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--config-json', '--config', required=True, dest='config_json')
     ap.add_argument('--check-inputs', action='store_true',
                     help='Validate JSON and source paths without creating output files')
+    ap.add_argument('--overlays-only', action='store_true',
+                    help='Generate patch overlay diagnostics from an existing completed dataset')
+    ap.add_argument('--overwrite-overlays', action='store_true',
+                    help='Replace only the existing stage 15 (requires --overlays-only)')
     args = ap.parse_args(argv)
+    if args.check_inputs and args.overlays_only:
+        ap.error('--check-inputs and --overlays-only are mutually exclusive')
+    if args.overwrite_overlays and not args.overlays_only:
+        ap.error('--overwrite-overlays requires --overlays-only')
     try:
         config = read_config(args.config_json)
         if args.check_inputs:
             print(json.dumps(check_inputs(config,config_json=args.config_json),indent=2))
             print('OK: paths and configuration validated (geometry and voxel data not yet checked).')
+        elif args.overlays_only:
+            report = run_patch_overlays(args.config_json, overwrite=args.overwrite_overlays)
+            print('Patch overlays saved to:', report['output_dir'])
         else:
             run_section(args.config_json,config=config)
     except Exception as error:

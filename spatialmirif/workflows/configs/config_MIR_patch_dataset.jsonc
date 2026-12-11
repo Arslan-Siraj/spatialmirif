@@ -7,9 +7,13 @@
 // masks in 04_tissue_projection.
 // MIRHyperspectralDataset extracts raw spectra from the final manifest. MIRPatchSpectralPreprocessing uses the MIR annotation masks.
 // Class 1 = positive, class 0 = candidate-negative, not definitively plaque-free.
+// Optional 15_patch_overlays: raw MIR maximum-offset ratio NRRD/figures and registered IF
+// overlays, using the existing final patch manifest and IF-excluded coordinates.
+// GeneratePatchOverlays / --overlays-only can add this stage to a completed dataset.
 //
-// Edit this annotated JSONC file, then compile to ordinary JSON using compile_configs.py.
-// Do not pass .jsonc directly to the existing strict JSON loaders.
+// Pass this JSONC file directly to RunFromConfig or --config-json.
+// Native JSONC support is provided by config_io; no conversion required.
+// Generated reports and run_status.json remain standard JSON.
 // The current MIRPatchDataset parser rejects the obsolete confirm_zarr_mir_identical_pixel_indexing key.
 // Direct pixel indexing is assumed; verify MIR/Zarr physical correspondence (shape alone is insufficient).
 // PUBLIC TEMPLATE: example paths are placeholders; replace with actual paths locally.
@@ -49,6 +53,9 @@
     "mir_zarr": "./example/spectra.zarr",
     // MIR acquisition INFO text file used for spectral axis and spatial/calibration metadata.
     "mir_info": "./example/MIR_INFO.txt",
+    // Optional aligned IF intensity NRRD from MIRIFAlignmentQCWorkflow: use the same
+    // physical grid as the IF image used by IFPositivePlaqueDetection. Null gives MIR ratio overlays only.
+    "if_reference_nrrd": "./example/workflow1_alignment/example_qc_alignment_IF_refined_to_MIR.nrrd",
     // Destination for this workflow's output files, reports and figures. Use a separate directory
     // for each run or parameter set.
     "output_dir": "./example/workflow3_patches"
@@ -99,7 +106,27 @@
     "zarr_spectral_selection": "Nearest",
     // Wavenumber tolerance for the reader's selection operation (cm^-1); relevance depends on
     // selection mode.
-    "zarr_tolerance": 0.0
+    "zarr_tolerance": 0.0,
+    // Visualization only: no effect on patch selection, labels or spectra.
+    "patch_overlay": {
+      // Inclusive MIR numerator band (cm^-1); average all channels in the interval.
+      // A single number instead selects the nearest channel.
+      "numerator": [1626, 1634],
+      // Denominator wavenumber (cm^-1), nearest measured channel.
+      "denominator": 1466,
+      // Ratio display: median of finite tissue ratio +/- this half-width. Null uses percentiles.
+      // Advanced optional defaults: percentiles=[5,95], vmin=null, vmax=null.
+      // To use manual vmin/vmax, set median_half_width=null first.
+      "median_half_width": 0.10,
+      // MIR ratio contrast gamma (positive; display only).
+      "gamma": 0.75,
+      // IF intensity display percentiles within finite ratio tissue (0-100).
+      "if_percentiles": [30, 99.8],
+      // IF intensity contrast gamma (positive; display only).
+      "if_gamma": 0.75,
+      // Resolution of PNG and rasterized figure elements; PNG and PDF always saved.
+      "dpi": 600
+    }
   },
 
   // Execution, export and review controls; these do not all affect the numerical algorithms.
@@ -126,6 +153,10 @@
     "export_training_spectra": false,
     // Export spectra for IF-size-excluded candidates after full spectral QC; false preserves
     // metadata/audit without extra spectral arrays. These are not automatically negatives.
-    "export_size_excluded_spectra": false
+    "export_size_excluded_spectra": false,
+    // Add stage 15 automatically after final balanced patch selection.
+    // Requires run_full_spectral_qc=true and save_figures=true. False keeps old behavior.
+    // Existing completed datasets can use GeneratePatchOverlays without rerunning earlier stages.
+    "generate_patch_overlays": false
   }
 }
