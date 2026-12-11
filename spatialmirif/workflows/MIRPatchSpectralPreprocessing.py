@@ -28,6 +28,7 @@ import shutil
 import traceback
 import os
 import warnings
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -54,6 +55,7 @@ DEFAULTS = {
                       'vmin': None, 'vmax': None, 'denominator_epsilon': 1e-8,
                       'contrast_scope': 'shared', 'background': '#b5b5b5'},
     'output_options': {'overwrite_existing': False, 'copy_raw_cube': False,
+                       'num_workers': 1,
                        'save_figures': True, 'show_figures': False, 'show_progress': True,
                        'export_baseline_corrected': False,
                        'individual_positive_figures': True, 'combined_positive_figures': True,
@@ -189,6 +191,7 @@ def read_config(path):
     if r['vmin'] is not None and r['vmax'] is not None and r['vmin'] >= r['vmax']:
         raise ValueError('vmax must exceed vmin')
     _positive_int(o['dpi'], 'dpi')
+    _positive_int(o['num_workers'], 'num_workers')
     if not o['figure_formats'] or not set(o['figure_formats']) <= {'png', 'pdf'}:
         raise ValueError('figure_formats must contain png and/or pdf')
     for section, keys in [(a, ('exclude_protected_surrounding','show_individual_spectra','show_std')), (r, ('enabled',)), (o, ('overwrite_existing','copy_raw_cube','save_figures','show_figures','show_progress','export_baseline_corrected','individual_positive_figures','combined_positive_figures'))]:
@@ -626,6 +629,61 @@ def diagnostics(cfg,out,axis,examples,reference,labels,full_means):
 # Workflow execution and public API
 # ---------------------------------------------------------------------------
 
+# Optional bounded process parallelism for Workflow 5.
+# Workers never write the output memmap or generate figures.
+_PP_WORKER_STATE = None
+
+
+def _pp_worker_init(raw_path, axis, cfg):
+    global _PP_WORKER_STATE
+    raw = np.load(raw_path, mmap_mode='r', allow_pickle=False)
+    _PP_WORKER_STATE = (raw, axis, cfg)
+
+
+def _pp_worker(task):
+    """Use exactly the existing per-patch batch boundaries and numerical kernels."""
+    i, keep_corrected = task
+    raw, axis, cfg = _PP_WORKER_STATE
+    p = cfg['preprocessing']
+    flat = np.asarray(raw[i]).reshape(-1, len(axis))
+    a = np.empty(flat.shape, dtype=p['dtype'])
+    b = np.empty_like(a)
+    bc = np.empty_like(a) if keep_corrected else None
+    batch = p['batch_size']
+    for start in range(0, len(flat), batch):
+        sl = slice(start, start + batch)
+        corrected, a[sl], b[sl] = process_batch(flat[sl], axis, cfg, return_corrected=True)
+        if bc is not None:
+            bc[sl] = corrected
+    return i, a, b, bc
+
+
+@contextmanager
+def _pp_parallel_results(cfg, axis, n_patches, example_ids):
+    """Bound the number of submitted/retained patches; return in manifest order."""
+    workers = min(cfg['output_options']['num_workers'], n_patches)
+    if workers <= 1:
+        yield None
+        return
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing as mp
+    keep_all = cfg['output_options']['export_baseline_corrected']
+    with ProcessPoolExecutor(
+        max_workers=workers, mp_context=mp.get_context('spawn'),
+        initializer=_pp_worker_init,
+        initargs=(cfg['paths']['spectral_patches_npy'], axis, cfg),
+    ) as executor:
+        def results():
+            # Python versions before 3.14 do not support map(buffersize=...).
+            # Small windows keep submitted work and returned arrays bounded.
+            width = 2 * workers
+            for start in range(0, n_patches, width):
+                tasks = [(i, keep_all or i in example_ids)
+                         for i in range(start, min(start + width, n_patches))]
+                yield from executor.map(_pp_worker, tasks, chunksize=1)
+        yield results()
+
+
 def run(config_json, *, check_only=False):
     cfg = read_config(config_json)
     files = _check_paths(cfg)
@@ -673,31 +731,46 @@ def run(config_json, *, check_only=False):
         raw_means = np.empty((len(X), len(axis)), np.float64)
         pre_means = np.empty_like(raw_means); d2_means = np.empty_like(raw_means)
         batch = p['batch_size']; qc = []
-        for i in _progress(range(len(X)), opts['show_progress']):
-            flat = np.asarray(X[i]).reshape(-1, len(axis))
-            a = pre[i].reshape(flat.shape)
-            # One derivative patch in RAM, not an N × H × W × C disk array.
-            b = np.empty(flat.shape, dtype=dtype)
-            try:
-                for start in range(0,len(flat),batch):
-                    sl = slice(start,start+batch)
-                    corrected, a[sl], b[sl] = process_batch(flat[sl],axis,cfg,return_corrected=True)
-                    if bc_store is not None:
-                        bc_store[i].reshape(flat.shape)[sl] = corrected
-                    if i in example_bc:
-                        example_bc[i].reshape(flat.shape)[sl] = corrected
-            except Exception as exc: raise ValueError(f'Preprocessing failed for {idx.iloc[i].patch_id}: {exc}') from exc
-            raw_means[i] = flat.mean(0,dtype=np.float64); pre_means[i] = a.mean(0,dtype=np.float64); d2_means[i] = b.mean(0,dtype=np.float64)
-            qc.append(dict(patch_id=idx.iloc[i].patch_id, label=int(labels[i]), pixels=len(flat), status='PASS'))
-            if i in example_bc:
-                example_d2[i] = b.reshape(shape[1:])
-            del a,b
-            if (i+1)%100==0 or i+1==len(X):
-                pre.flush()
-                if bc_store is not None: bc_store.flush()
-                logger.info('PROCESSED | %d/%d patches', i+1, len(X))
-                status['completed_patches'] = i+1; _json(stage/'run_status.json',status)
-                if opts['show_progress']: print(f'Processed {i+1}/{len(X)} patches', flush=True)
+        logger.info('EXECUTION | requested workers=%d | effective workers=%d | batch_size=%d',
+                    opts['num_workers'], min(opts['num_workers'], len(X)), batch)
+        with _pp_parallel_results(cfg, axis, len(X), set(example_bc)) as parallel_results:
+            for i in _progress(range(len(X)), opts['show_progress']):
+                flat = np.asarray(X[i]).reshape(-1, len(axis))
+                a = pre[i].reshape(flat.shape)
+                # One derivative patch in RAM, not an N × H × W × C disk array.
+                b = np.empty(flat.shape, dtype=dtype)
+                try:
+                    if parallel_results is None:
+                        for start in range(0,len(flat),batch):
+                            sl = slice(start,start+batch)
+                            corrected, a[sl], b[sl] = process_batch(flat[sl],axis,cfg,return_corrected=True)
+                            if bc_store is not None:
+                                bc_store[i].reshape(flat.shape)[sl] = corrected
+                            if i in example_bc:
+                                example_bc[i].reshape(flat.shape)[sl] = corrected
+                    else:
+                        j, pa, pb, pc = next(parallel_results)
+                        if j != i:
+                            raise RuntimeError(f'Parallel patch order mismatch: {j} != {i}')
+                        a[:] = pa
+                        b[:] = pb
+                        if bc_store is not None:
+                            bc_store[i].reshape(flat.shape)[:] = pc
+                        if i in example_bc:
+                            example_bc[i].reshape(flat.shape)[:] = pc
+                        del pa, pb, pc
+                except Exception as exc: raise ValueError(f'Preprocessing failed for {idx.iloc[i].patch_id}: {exc}') from exc
+                raw_means[i] = flat.mean(0,dtype=np.float64); pre_means[i] = a.mean(0,dtype=np.float64); d2_means[i] = b.mean(0,dtype=np.float64)
+                qc.append(dict(patch_id=idx.iloc[i].patch_id, label=int(labels[i]), pixels=len(flat), status='PASS'))
+                if i in example_bc:
+                    example_d2[i] = b.reshape(shape[1:])
+                del a,b
+                if (i+1)%100==0 or i+1==len(X):
+                    pre.flush()
+                    if bc_store is not None: bc_store.flush()
+                    logger.info('PROCESSED | %d/%d patches', i+1, len(X))
+                    status['completed_patches'] = i+1; _json(stage/'run_status.json',status)
+                    if opts['show_progress']: print(f'Processed {i+1}/{len(X)} patches', flush=True)
         pre.flush()
         if bc_store is not None:
             bc_store.flush(); del bc_store; bc_store=None
