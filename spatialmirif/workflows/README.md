@@ -10,7 +10,7 @@ The numbers indicate the recommended execution order. Each workflow is independe
 | --- | --- | --- | --- |
 | 1 | [MIRIFAlignmentQCWorkflow](#1-mirifalignmentqcworkflow) | Assess and refine MIR–IF registration | [JSONC](configs/config_MIR_IF_alignment_QC.jsonc) |
 | 2 | [IFPositivePlaqueDetection](#2-ifpositiveplaquedetection) | Detect, evaluate and curate IF-positive plaque candidates | [JSONC](configs/config_IF_positive_plaques_workflow.jsonc) |
-| 3 | [MIRPatchDataset](#3-mirpatchdataset) | Project annotations, select patches and perform spectral QC | [JSONC](configs/config_MIR_patch_dataset.jsonc) |
+| 3 | [MIRPatchDataset](#3-mirpatchdataset) | Project annotations, select patches, perform spectral QC and generate optional patch overlays | [JSONC](configs/config_MIR_patch_dataset.jsonc) |
 | 4 | [MIRHyperspectralDataset](#4-mirhyperspectraldataset) | Extract raw hyperspectral patch tensors | [JSONC](configs/config_MIR_hyperspectral_dataset.jsonc) |
 | 5 | [MIRPatchSpectralPreprocessing](#5-mirpatchspectralpreprocessing) | Apply spectral preprocessing and generate diagnostic comparisons | [JSONC](configs/config_MIR_patch_spectral_preprocessing.jsonc) |
 
@@ -20,6 +20,7 @@ flowchart TD
     B --> C[2. IFPositivePlaqueDetection]
     C --> D[3. MIRPatchDataset]
     R[Original MIR Zarr + INFO + aligned MIR reference] --> D
+    B -. Optional aligned IF intensity reference .-> D
     D -->|Balanced patch manifest| E[4. MIRHyperspectralDataset]
     R --> E
     B -. Aligned IF reference .-> E
@@ -53,7 +54,7 @@ Copy the appropriate template into your own experiment's configuration directory
 
 Every workflow supports `--config-json` (also `--config`) and `--check-inputs`. The examples below assume the repository root is the current directory and that the template has been edited to point to valid data, or its path replaced by a private configuration path. `--check-inputs` checks configuration and inputs without producing the scientific dataset; the depth of validation differs by workflow. In particular, `MIRHyperspectralDataset` reports file availability in check-only mode rather than guaranteeing that all required files exist. The full run performs additional data and geometry checks.
 
-`{sample}` in the output tables denotes the configured section identifier. Output paths in the tables are relative to the producing workflow's `paths.output_dir`.
+`{sample}` in the file paths denotes the `sample_name` configured in the producing workflow. Output paths in the tables are relative to the producing workflow's `paths.output_dir`.
 
 ---
 
@@ -126,8 +127,8 @@ Identifies IF-positive plaque candidates within the analysis tissue. The workflo
 
 | Configuration key (`paths`) | Source | Contents and role |
 | --- | --- | --- |
-| `if_image` | Workflow 1 | Accepted aligned IF intensity image on the intended IF grid. Check the recorded physical spacing against the configured IF pixel-size expectation. |
-| `mir_image` | Upstream MIR registration | Aligned MIR reference path; retained as a reference by this workflow, not used as MIR voxel data for plaque detection. |
+| `if_image` | Workflow 1, accepted IF image (see `output_manifest.json`; `{sample}_IF_refined_to_MIR.nrrd` when exported on the intended IF grid, otherwise accepted original aligned IF input) | Accepted aligned IF intensity image on the intended IF grid. Check the recorded physical spacing against the configured IF pixel-size expectation. |
+| `mir_image` | Upstream MIR registration; same NRRD as Workflow 1 `paths.mir_aligned` | Aligned MIR reference path; retained as a reference by this workflow, not used as MIR voxel data for plaque detection. |
 | `tissue_addition_png` | Manual tissue annotation (optional) | Polygon/mask for tissue missed by automatic segmentation, when manual additions are enabled. |
 | `tissue_addition_metadata_json` | Manual tissue annotation (conditional) | Geometry/provenance of the tissue-addition annotation; required for strict metadata validation of an external mask. |
 | `exclusion_png` | Manual exclusion annotation (optional) | Spatial exclusion mask for artefacts or unwanted tissue regions. |
@@ -184,25 +185,30 @@ print(result["counts"]["final_accepted"])
 
 ### Description
 
-Projects the IF original-ID labels and masks onto the aligned MIR reference, constructs positive patch windows, evaluates tissue coverage and other spatial QC criteria, and generates candidate-negative windows outside protected regions. Full spectral QC verifies measured-pixel coverage and finite values across the MIR channels. A balanced positive/candidate-negative manifest is produced from spectral-QC-passing windows. Excluded and review candidates remain traceable but are not automatically treated as negative training samples.
+Constructs IF-guided MIR patch datasets by projecting accepted and excluded IF plaque annotations onto the aligned MIR reference grid. Positive patch windows are evaluated for tissue coverage, spatial exclusions, tissue-edge proximity and spectral completeness. Candidate-negative patches are sampled from eligible tissue outside protected regions, accounting for accepted plaques, excluded candidates, Triangle-positive signals and LoG-detected candidate regions. Full hyperspectral quality control evaluates measured-pixel coverage and finite spectral values, followed by construction of a balanced positive and candidate-negative dataset from spectral-QC-passing windows. Original IF candidate identities, exclusion categories and spatial coordinates are retained for subsequent analysis and interpretation. Excluded and review candidates are not automatically treated as negative training samples.
+
+The workflow also supports whole-section visualization of the final selected patches and MIR-represented IF-excluded candidates on raw MIR spectral ratio images and aligned IF intensity images. By default, the ratio uses the mean raw intensity between 1626 and 1634 cm⁻¹ relative to the nearest measured channel at 1466 cm⁻¹, employing the maximum-offset formulation `(N - M) / (D - M)`, where `M` is the maximum numerator intensity across the unmasked section. The ratio is restricted to valid, measured analysis tissue outside manual exclusions. The aligned IF intensity image, when provided, is resampled onto the MIR grid for spatial comparison without performing a new registration. These visualizations support assessment of patch distribution, spatial correspondence and candidate exclusion without changing selected patches, class labels or spectra.
 
 ### Input files
 
 | Configuration key (`paths`) | Source | Contents and role |
 | --- | --- | --- |
-| `mir_reference_nrrd` | Upstream MIR registration, also used in Workflow 1 | Aligned MIR reference NRRD defining the output pixel grid and geometry. |
-| `if_accepted_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/` | Accepted IF original-ID labels (`{sample}_IF_positive_plaques_original_IDs.nrrd`). |
-| `if_excluded_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/` | Excluded IF original-ID labels (`{sample}_IF_excluded_candidates_original_IDs.nrrd`). |
-| `if_all_candidates_csv` | Workflow 2, `FINAL_positive_plaques/` | Original-ID audit (`{sample}_IF_all_candidates_audit.csv`), including QC reasons and final decisions. |
+| `mir_reference_nrrd` | Upstream MIR registration; same NRRD as Workflow 1 `paths.mir_aligned` | Aligned MIR reference NRRD defining the output pixel grid and geometry. |
+| `if_accepted_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/{sample}_IF_positive_plaques_original_IDs.nrrd` | Accepted IF original-ID labels. |
+| `if_excluded_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/{sample}_IF_excluded_candidates_original_IDs.nrrd` | Excluded IF original-ID labels. |
+| `if_all_candidates_csv` | Workflow 2, `FINAL_positive_plaques/{sample}_IF_all_candidates_audit.csv` | Original-ID audit, including QC reasons and final decisions. |
 | `if_analysis_tissue_nrrd` | Workflow 2, `15_negative_protection/analysis_tissue.nrrd` | IF analysis-tissue mask. |
 | `if_manual_exclusion_nrrd` | Workflow 2, `15_negative_protection/manual_spatial_exclusions.nrrd` | IF manual spatial exclusion mask. |
 | `if_triangle_positive_nrrd` | Workflow 2, `15_negative_protection/all_triangle_positive.nrrd` | Triangle-positive signal requiring protection. |
 | `if_all_log_candidates_nrrd` | Workflow 2, `15_negative_protection/all_log_candidates.nrrd` | All selected LoG-guided candidates, including uncertain or excluded regions. |
-| `mir_zarr` | Original MIR acquisition | Hyperspectral Zarr store (directory); required when full spectral QC is enabled. |
-| `mir_info` | Original MIR acquisition | INFO text file used by the MIR reader; required when full spectral QC is enabled. |
-| `output_dir` | User-defined | Destination for patch manifests, annotation masks and QC. |
+| `mir_zarr` | Original MIR acquisition | Raw hyperspectral Zarr store (directory); required for full spectral QC and ratio imaging. |
+| `mir_info` | Original MIR acquisition | MIR acquisition INFO text file used for spectral calibration; required for full spectral QC and ratio imaging. |
+| `if_reference_nrrd` (optional) | Workflow 1, `{sample}_IF_refined_to_MIR.nrrd` if exported; otherwise the accepted original `paths.if_aligned` image (same file as Workflow 2 `paths.if_image`; see `output_manifest.json`) | Aligned IF intensity NRRD for patch overlays. Must share the physical grid of the accepted IF original-ID image. Omit or set to `null` for MIR ratio overlays only. Not required when overlays are disabled. |
+| `output_dir` | User-defined | Destination for patch manifests, annotation masks, QC and optional patch overlays. |
 
 **Required for the complete pipeline:** set `output_options.run_full_spectral_qc` to `true`. Otherwise the workflow can produce spatial patches and annotations but does not produce the final spectral-PASS manifest or measured-pixel mask needed by Workflows 4 and 5. Confirm that the original Zarr and aligned MIR reference have identical pixel indexing before enabling direct extraction: matching spatial dimensions alone do not prove physical correspondence. The workflow does not implicitly resample the spectral cube. Use `patch_size: 16` for the default 16 × 16-pixel patches, or keep the selected patch size consistent in Workflow 4.
+
+To enable whole-section patch overlays, set `"generate_patch_overlays": true` under `output_options` in the same Workflow 3 JSONC file. Set it to `false` (the public default) to disable overlay generation while retaining the normal patch-selection and spectral-QC workflow. Overlay generation requires `"run_full_spectral_qc": true` and `"save_figures": true`. For MIR-only overlays, set `paths.if_reference_nrrd` to `null`; provide the aligned IF intensity image to generate both MIR and IF overlays. The overlays reuse the tissue and measured-pixel masks, final balanced manifest and excluded-category patch coordinates generated within this workflow. No additional configuration file or downstream workflow outputs are needed. All ratio and display parameters are documented in the annotated JSONC.
 
 ### Important output files
 
@@ -210,6 +216,7 @@ Projects the IF original-ID labels and masks onto the aligned MIR reference, con
 | --- | --- |
 | `04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd` | Projected tissue excluding manual exclusions, before candidate protection; input to Workflow 5. |
 | `05_positive_tissue_QC/` (stage 5) | Positive-window tissue QC and lists of eligible and review windows. |
+| `07_IF_excluded_patches/` | Patch manifests and annotations for small, large and other IF-QC-excluded candidates. |
 | `11_annotations/MIR_positive_plaque_original_IDs.nrrd` | Accepted plaque IDs projected onto the MIR grid; input to Workflow 5. |
 | `11_annotations/MIR_all_protected_regions.nrrd` | Combined protected areas that candidate negatives must avoid; input to Workflows 4 and 5. |
 | `11_annotations/MIR_negative_eligible.nrrd` | Tissue eligible for conservative negative sampling; optional diagnostic input to Workflow 4. |
@@ -221,9 +228,10 @@ Projects the IF original-ID labels and masks onto the aligned MIR reference, con
 | `14_final_dataset/balanced_positive_negative_manifest.csv` | Final balanced spectral-PASS patch list, labels, original plaque IDs and coordinates; primary input to Workflow 4. |
 | `14_final_dataset/final_positive_patches.csv` | Positive subset of final training manifest. |
 | `14_final_dataset/final_negative_patches.csv` | Candidate-negative subset of final training manifest. |
+| `15_patch_overlays/` (optional) | Quantitative raw maximum-offset MIR ratio NRRD, ratio metadata, MIR and optional IF overlay figures, and independent overlay status/report. |
 | `output_manifest.json`, `run_summary.json`, `run_status.json` | Actual output paths, counts and execution status. |
 
-Files in stages 12 and 14 depend on full spectral QC. Optional stage 13 spectral-array exports are not necessary for Workflow 4, which extracts the complete dataset directly from Zarr.
+Files in stages 12 and 14 depend on full spectral QC. Optional stage 13 spectral-array exports are not necessary for Workflow 4, which extracts the complete dataset directly from Zarr. Patch overlays are diagnostic outputs and are not required by Workflows 4 or 5.
 
 ### Command line
 
@@ -242,6 +250,14 @@ config = "spatialmirif/workflows/configs/config_MIR_patch_dataset.jsonc"
 result = MIRPatchDataset.RunFromConfig(config)
 ```
 
+For a completed dataset with successful full spectral QC, generate the overlays using the same configuration (with full spectral QC and figure saving enabled) without repeating patch selection:
+
+```python
+result = MIRPatchDataset.GeneratePatchOverlays(config)
+```
+
+Use `overwrite=True` to regenerate only the overlays. The equivalent CLI option is `--overlays-only` (add `--overwrite-overlays` to replace existing overlays). This leaves earlier dataset outputs and their top-level manifest and status unchanged; inspect `15_patch_overlays/overlay_status.json` for the overlay run status. The explicit `GeneratePatchOverlays` call enables overlay generation for that call even if the configuration switch is `false`.
+
 [Back to overview](#workflow-overview)
 
 ---
@@ -259,12 +275,12 @@ Extracts the complete raw MIR hyperspectral tensor for every window listed in th
 | Configuration key (`paths`) | Source | Contents and role |
 | --- | --- | --- |
 | `patch_manifest_csv` | Workflow 3, `14_final_dataset/balanced_positive_negative_manifest.csv` | Final selected windows, IDs, coordinates and training labels. |
-| `mir_zarr` | Original MIR acquisition (same as Workflow 3) | Raw hyperspectral Zarr store; every pixel spectrum is extracted. |
-| `mir_info` | Original MIR acquisition | INFO text file for reader metadata. |
-| `mir_reference_nrrd` | Upstream MIR registration | Aligned MIR reference defining spatial dimensions and geometry. |
-| `if_accepted_ids_nrrd` | Workflow 2 | Accepted IF original-ID labels, needed for regional analysis and registered comparison. |
-| `if_reference_nrrd` | Workflow 1 | Accepted aligned IF intensity reference for registered IF–MIR comparison. |
-| `if_analysis_tissue_nrrd` | Workflow 2 | Optional IF analysis-tissue reference path, recorded/checked when supplied. |
+| `mir_zarr` | Original MIR acquisition; same Zarr store as Workflow 3 `paths.mir_zarr` | Raw hyperspectral Zarr store; every pixel spectrum is extracted. |
+| `mir_info` | Original MIR acquisition; same INFO file as Workflow 3 `paths.mir_info` | INFO text file for reader metadata. |
+| `mir_reference_nrrd` | Upstream MIR registration; same NRRD as Workflow 3 `paths.mir_reference_nrrd` | Aligned MIR reference defining spatial dimensions and geometry. |
+| `if_accepted_ids_nrrd` | Workflow 2, `FINAL_positive_plaques/{sample}_IF_positive_plaques_original_IDs.nrrd` | Accepted IF original-ID labels, needed for regional analysis and registered comparison. |
+| `if_reference_nrrd` | Workflow 1, `{sample}_IF_refined_to_MIR.nrrd` if exported; otherwise the accepted original `paths.if_aligned` image (same file as Workflow 2 `paths.if_image`; see `output_manifest.json`) | Accepted aligned IF intensity reference for registered IF–MIR comparison. |
+| `if_analysis_tissue_nrrd` | Workflow 2, `15_negative_protection/analysis_tissue.nrrd` | Optional IF analysis-tissue reference path, recorded/checked when supplied. |
 | `mir_protected_nrrd` | Workflow 3, `11_annotations/MIR_all_protected_regions.nrrd` | Protection mask for optional regional diagnostics. |
 | `mir_negative_eligible_nrrd` | Workflow 3, `11_annotations/MIR_negative_eligible.nrrd` | Eligible tissue mask for optional regional diagnostics. |
 | `output_dir` | User-defined | Destination for extracted raw hyperspectral samples and diagnostic outputs. |
@@ -334,7 +350,7 @@ The workflow also computes conventional second derivatives in memory for scienti
 | `mir_protected_nrrd` | Workflow 3, `11_annotations/MIR_all_protected_regions.nrrd` | Protected candidate regions; supports conservative negative and regional checks. |
 | `mir_eligible_tissue_nrrd` | Workflow 3, `04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd` | Analysis-tissue mask before candidate protection, for diagnostic regional selection. |
 | `mir_measured_pixels_nrrd` | Workflow 3, `12_spectral_QC/MIR_spectrum_measured_pixels.nrrd` | Measured MIR pixels; validates patch coverage. |
-| `mir_reference_nrrd` | Upstream MIR registration | Aligned MIR reference with matching geometry; used to validate masks and visualize locations. |
+| `mir_reference_nrrd` | Upstream MIR registration; same NRRD as Workflow 3 `paths.mir_reference_nrrd` | Aligned MIR reference with matching geometry; used to validate masks and visualize locations. |
 | `output_dir` | User-defined | Destination for the method-specific preprocessed dataset and diagnostics. |
 
 All nine input files are explicit; no Zarr access is needed in this workflow. The legacy `input_dir` / `patch_dataset_dir` schema is accepted for migration, but explicit paths are recommended. Do not mix the two schemas.
@@ -427,7 +443,7 @@ for workflow, filename in pipeline:
     results[workflow.__name__] = workflow.RunFromConfig(config_dir / filename)
 ```
 
-For independent runs, call only the desired workflow. Existing upstream results can be reused if their geometry, manifest, label order and provenance remain valid. This example deliberately does not skip existing outputs; see the rerun guidance below.
+For independent runs, call only the desired workflow. Existing upstream results can be reused if their geometry, manifest, label order and provenance remain valid. Enable `generate_patch_overlays` in Workflow 3 to include stage 15 in the normal sequence; no sixth workflow or configuration is needed. This example deliberately does not skip existing outputs; see the rerun guidance below.
 
 ## Machine learning dataset format
 
@@ -480,6 +496,7 @@ For comparative ML experiments, use identical training, validation and test part
 - Inspect each workflow's `run_status.json`, manifests and reports before consuming its outputs. A successful software run is not a substitute for inspection of scientific QC and registration metrics.
 - Set `overwrite_existing: false` to protect existing outputs. Use new output directories for different parameter sets or explicitly enable overwrite after review. Workflows do not automatically invalidate downstream datasets when upstream selection or settings change.
 - Workflow 3 must complete full spectral QC for the complete chain. Workflow 4 may report `partial_success` when optional diagnostics fail and continuation is enabled; inspect the report rather than treating this as unqualified success.
+- Workflow 3 publishes optional patch overlays using `15_patch_overlays.partial`. Inspect any residual `.partial` or `.backup` directory before retrying; use the overlay-only API or CLI to regenerate figures without changing the existing dataset.
 - Workflow 4 stages its tensor in `spectral_patches.partial.npy` during extraction. Workflow 5 stages its entire result directory using `.partial`. Neither provides automatic resume from an interrupted extraction/processing run.
 - Keep the annotated configuration, effective settings, source provenance and generated metadata with each experiment. All parameter documentation is maintained in the linked JSONC templates; the workflow implementations remain the authoritative source of validation and behavior.
 - Run the package tests with `python -m pytest -q` after an installation or update. Synthetic tests do not require confidential experimental data.
