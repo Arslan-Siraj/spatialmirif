@@ -57,7 +57,7 @@ PARAMETER_DEFAULTS = {
     'positive_max_manual_exclusion_percent': 0.0,
     'positive_min_finite_mir_1650_percent': 100.0,
     # Original IF QC values are used ONLY to annotate the size histogram.
-    # The decision comes from upstream active_qc_flags, never re-filtered here.
+    # Exclusive groups come from upstream IF audit flags, not MIR radius thresholds.
     'if_qc_min_equivalent_radius_um_for_plot': 6.0,
     'if_qc_max_equivalent_radius_um_for_plot': 50.0,
     # Spectral-reader settings, only used when full spectral QC is enabled.
@@ -426,7 +426,7 @@ def run_section(config_json, *, config=None):
         if not green:
             raise ValueError('No GREEN positive patches; inspect stage 05 positive tissue QC before negatives')
 
-        # A6/A7 — IF audit's active size-rejection flags; no independent refilter.
+        # A6/A7 — strict exclusive IF audit size groups; no independent radius refilter.
         logger.info('A6-A7 | Separate small/large/other excluded original IF candidate IDs')
         small,large,details=select_size_excluded_ids(audit_rows)
         if not (small|large) <= excluded_ids:
@@ -440,6 +440,8 @@ def run_section(config_json, *, config=None):
                               'size_category':('too_small' if label in small else
                                                'too_large' if label in large else 'not_size_excluded'),
                               'final_status':entry.get('final_status',''),
+                              'all_qc_flags':entry.get('all_qc_flags',''),
+                              'exclusive_qc_group':entry.get('exclusive_qc_group',''),
                               'active_qc_flags':entry.get('active_qc_flags','')})
         save_table(size_rows,a6/'IF_original_ID_size_QC_categories.csv')
         if opts['save_figures']:
@@ -473,8 +475,8 @@ def run_section(config_json, *, config=None):
             logger.info('A7 | %-23s represented_MIR=%d not_represented=%d',category,
                         len(info['patches']),len(info['lost_ids']))
         if opts['save_figures']:
-            groups=[('IF too small',excluded['size_excluded_small']['patches'],COLORS['size_excluded_small']),
-                    ('IF too large',excluded['size_excluded_large']['patches'],COLORS['size_excluded_large']),
+            groups=[('IF too small only',excluded['size_excluded_small']['patches'],COLORS['size_excluded_small']),
+                    ('IF too large only',excluded['size_excluded_large']['patches'],COLORS['size_excluded_large']),
                     ('Other IF rejected',excluded['other_qc_excluded']['patches'],COLORS['other_qc_excluded'])]
             plot(plot_patch_overview,mir_image=mir_image,groups=groups,
                  title='A7 — IF-rejected MIR patch groups',

@@ -20,6 +20,7 @@ from skimage import measure
 from matplotlib import pyplot as plt
 
 from ._stage import as_2d, Stage
+from .qc_groups import EXCLUSIVE_GROUPS, classify_exclusive_qc_group
 from .visualization import robust_display
 
 CATEGORY_FOLDERS = {
@@ -41,6 +42,9 @@ CATEGORY_FOLDERS = {
 }
 
 
+CATEGORY_FOLDERS.update({g: f"{15+i:02d}_{g}" for i, g in enumerate(EXCLUSIVE_GROUPS)})
+
+
 def _bool(value):
     if isinstance(value, str):
         return value.strip().lower() in {'true', '1', 'yes', 'y', 't'}
@@ -57,6 +61,8 @@ def _flag_set(value):
 
 def _flag(row, category):
     """Category test independent of whether automatic QC rule is enabled."""
+    if category in EXCLUSIVE_GROUPS:
+        return classify_exclusive_qc_group(row) == category
     target = 'dotted_chain' if category == 'dotted_chain_pattern' else category
     for key in (target, category, f'flag_{target}', f'flag_{category}'):
         if key in row and _bool(row[key]): return True

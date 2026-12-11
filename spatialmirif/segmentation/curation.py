@@ -2,6 +2,8 @@
 from __future__ import annotations
 import numpy as np
 from ._stage import Stage, as_2d
+from collections import Counter
+from .qc_groups import classify_exclusive_qc_group, EXCLUSIVE_GROUPS
 
 
 def apply_manual_decisions(labels, qc_rows, *, include_ids=(),exclude_ids=(),
@@ -33,6 +35,7 @@ def apply_manual_decisions(labels, qc_rows, *, include_ids=(),exclude_ids=(),
                     'exclusion_reason':('manual_exclusion' if i in manual_exclude
                         else row.get('active_qc_flags','') if not final else ''),
                     'sample_name':sample_name,'source_path':str(source_path) if source_path else None})
+        row["exclusive_qc_group"] = classify_exclusive_qc_group(row)
         (accepted_ids if final else excluded_ids).append(i)
         records.append(row)
     included=np.isin(ids,accepted_ids); excluded=np.isin(ids,excluded_ids)
@@ -42,6 +45,25 @@ def apply_manual_decisions(labels, qc_rows, *, include_ids=(),exclude_ids=(),
         raise OverflowError('Candidate labels cannot fit in NRRD uint32')
     stage=Stage(save_dir,reference)
     stage.csv('all_candidates_audit',records)
+    counts = Counter(r['exclusive_qc_group'] for r in records)
+    groups = ('accepted',) + EXCLUSIVE_GROUPS
+    summary = [{'qc_group': g, 'count': counts[g],
+                'percentage': 100 * counts[g] / len(records) if records else 0.0}
+               for g in groups]
+    if sum(r['count'] for r in summary) != len(records):
+        raise AssertionError('Exclusive QC groups do not partition candidates')
+    stage.csv('exclusive_qc_group_summary', summary)
+    if save_dir:
+        from matplotlib import pyplot as plt
+        fig, ax = plt.subplots(figsize=(11, 6))
+        bars = ax.barh([r['qc_group'] for r in summary], [r['count'] for r in summary])
+        ax.bar_label(bars, padding=3)
+        ax.invert_yaxis()
+        ax.set(xlabel='Original IF candidates', title='Final exclusive IF QC groups')
+        ax.margins(x=0.15)
+        fig.tight_layout()
+        stage.figure('exclusive_qc_group_counts', fig)
+        plt.close(fig)
     stage.csv('included_plaques',[row for row in records if row['final_accepted']])
     stage.csv('excluded_plaques',[row for row in records if not row['final_accepted']])
     stage.mask('included_original_IDs',np.where(included,ids,0).astype(np.uint32))
@@ -83,6 +105,7 @@ def apply_manual_decisions(labels, qc_rows, *, include_ids=(),exclude_ids=(),
         final_stage.csv(f'{stem}_excluded_candidates',
                         [r for r in records if not r['final_accepted']])
         final_stage.csv(f'{stem}_all_candidates_audit', records)
+        final_stage.csv(f'{stem}_exclusive_qc_group_summary', summary)
         from ._stage import grid_info
         final_stage.json('FINAL_positive_plaques_summary', {
             'sample_name':sample_name, 'source_if_path':str(source_path) if source_path else None,

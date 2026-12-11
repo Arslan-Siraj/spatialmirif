@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 from ..segmentation._stage import as_2d,spacing_um
 from ..segmentation import tissue,thresholding,annotations,blobs,components,measurements,quality,curation,export
+from ..segmentation.qc_groups import EXCLUSIVE_GROUPS
 
 
 class IFPositivePlaqueDetection:
@@ -370,6 +371,8 @@ class IFPositivePlaqueDetection:
             'accepted':self.stage(14,'final_curation'),
             'excluded':self.stage(14,'final_curation'),
         }
+        for category in EXCLUSIVE_GROUPS:
+            gallery_stage[category] = self.stage(14,'final_curation') / 'exclusive_qc'
         for category,want in selections.items():
             if not want: continue
             rows=galleries.export_individual_plaques(
@@ -517,7 +520,7 @@ OPTION_KEYS={'run_label','overwrite_existing','save_review_figures','individual_
 CATEGORIES={'tissue_edge','elongated','irregular_shape','dotted_chain_pattern','dotted_chain',
             'below_min_equivalent_radius','above_max_equivalent_radius','low_local_contrast',
             'contrast_unavailable','contrast_pass','no_review_needed','within_size_range',
-            'accepted','excluded','all'}
+            'accepted','excluded','all'} | set(EXCLUSIVE_GROUPS)
 
 
 def read_config(config_path):
