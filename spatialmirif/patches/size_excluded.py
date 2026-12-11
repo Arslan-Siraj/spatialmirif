@@ -14,29 +14,73 @@ def _truth(value):
 
 
 def select_size_excluded_ids(audit_rows):
-    """Read the package's all_candidates_audit.csv rows (list of mappings)."""
-    small=set(); large=set(); details={}
+    """
+    Identify IF candidates excluded exclusively due to size.
+
+    A candidate is classified as size-excluded only when:
+        1. It was not finally accepted by the IF workflow.
+        2. Size QC was an active rejection criterion.
+        3. No additional QC flags are present in all_qc_flags.
+
+    Candidates with multiple QC flags are assigned to the
+    other QC-excluded category by the downstream workflow.
+
+    Original IF candidate IDs are preserved.
+    """
+    small = set()
+    large = set()
+    details = {}
+
     for r in audit_rows:
-        if 'label' not in r:raise ValueError('Audit is missing label field')
-        label=int(r['label'])
-        if label<=0 or label in details:raise ValueError('Invalid or duplicate original IF candidate ID')
-        details[label]=dict(r)
-        if _truth(r.get('final_accepted',False)):continue  # manual inclusions are NOT size-excluded
-        # A raw flag is measured even when its QC switch is OFF. Only call an
-        # object 'size-excluded' when the *active* rejection reason is size.
-        # Fall back to raw flags only for older audits lacking active_qc_flags.
-        if 'active_qc_flags' in r:
-            active=str(r['active_qc_flags'])
-            below='below_min_equivalent_radius' in active
-            above='above_max_equivalent_radius' in active
-        else:
-            allflags=str(r.get('all_qc_flags',''))
-            below=_truth(r.get('flag_below_min_equivalent_radius',False)) or 'below_min_equivalent_radius' in allflags
-            above=_truth(r.get('flag_above_max_equivalent_radius',False)) or 'above_max_equivalent_radius' in allflags
-        if below:small.add(label)
-        if above:large.add(label)
-    if small&large:raise ValueError(f'Candidates flagged both too small and too large: {small&large}')
-    return small,large,details
+
+        if "label" not in r:
+            raise ValueError("Audit is missing label field")
+
+        label = int(r["label"])
+
+        if label <= 0 or label in details:
+            raise ValueError(
+                "Invalid or duplicate original IF candidate ID"
+            )
+
+        details[label] = dict(r)
+
+        # Do not classify accepted or manually included candidates
+        # as size-excluded.
+        if _truth(r.get("final_accepted", False)):
+            continue
+
+        # Require the complete QC audit.
+        if "all_qc_flags" not in r:
+            raise ValueError("Audit is missing all_qc_flags")
+
+        if "active_qc_flags" not in r:
+            raise ValueError("Audit is missing active_qc_flags")
+
+        all_flags = str(r["all_qc_flags"] or "").strip()
+        active_flags = str(r["active_qc_flags"] or "").strip()
+
+        # Strict minimum-size-only exclusion
+        if (
+            all_flags == "below_min_equivalent_radius"
+            and active_flags == "below_min_equivalent_radius"
+        ):
+            small.add(label)
+
+        # Strict maximum-size-only exclusion
+        elif (
+            all_flags == "above_max_equivalent_radius"
+            and active_flags == "above_max_equivalent_radius"
+        ):
+            large.add(label)
+
+    if small & large:
+        raise ValueError(
+            f"Candidates flagged both too small and too large: "
+            f"{small & large}"
+        )
+
+    return small, large, details
 
 
 def _project_excluded_labels(if_excluded_labels,mir_reference):
