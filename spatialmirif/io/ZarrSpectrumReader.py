@@ -200,7 +200,7 @@ class ZarrSpectrumReader(SpatialReaderMixin):
                 block = (self._cube_dask[y0:y1] if self.data.ndim == 3
                          else self._cube_dask[z, y0:y1]).compute()
                 yield z, y0, y1, np.asarray(block, dtype=np.float32)
-    def GetArray(self, center, tol=None, dtype=np.float32, squeeze=False, selection=None):
+    def _get_array_full_spectrum(self, center, tol=None, dtype=np.float32, squeeze=False, selection=None):
         if dtype not in (np.float32, np.float64):
             raise TypeError("Image dtype must be np.float32 or np.float64")
         indices = self._select_spectral_indices(center, tol, selection)
@@ -208,6 +208,46 @@ class ZarrSpectrumReader(SpatialReaderMixin):
         for z, y0, y1, block in self._iter_blocks():
             spectra = self._process_spectra(block.reshape(-1, self.depth))
             pooled = SpectralPooling.apply(spectra[:, indices], self.x_axis[indices], center, self.pooling)
+            out[z, y0:y1] = pooled.reshape(y1-y0, self.width)
+        out = ImageNormalization.apply(out, self.image_normalization, valid_mask=self.GetMaskArray().astype(bool))
+        return (np.squeeze(out) if squeeze else out).astype(dtype, copy=False)
+    def _iter_selected_blocks(self, indices):
+        """Select channels on the SpatialData-backed Dask cube before compute."""
+        # A basic slice is cheaper than fancy indexing for contiguous bands.
+        first = int(indices[0])
+        stop = int(indices[-1]) + 1
+        channel_key = (slice(first, stop) if np.array_equal(
+            indices, np.arange(first, stop)) else indices.tolist())
+        selected = self._cube_dask[..., channel_key]
+        for z in range(self.depth_z):
+            for y0 in range(0, self.height, self.chunk_rows):
+                y1 = min(self.height, y0 + self.chunk_rows)
+                block = (selected[y0:y1] if self.data.ndim == 3
+                         else selected[z, y0:y1]).compute()
+                yield z, y0, y1, np.asarray(block, dtype=np.float32)
+
+    def GetArray(self, center, tol=None, dtype=np.float32, squeeze=False, selection=None):
+        """Return the historical NumPy image; select channels lazily when safe."""
+        if dtype not in (np.float32, np.float64):
+            raise TypeError("Image dtype must be np.float32 or np.float64")
+        # Every non-None normalization may depend on the complete spectrum.
+        # Avoid bypassing a subclass's customized spectral processing, too.
+        if (self.normalization != "None" or
+                type(self) is not ZarrSpectrumReader or
+                "_process_spectra" in self.__dict__):
+            return self._get_array_full_spectrum(center, tol, dtype, squeeze, selection)
+        indices = self._select_spectral_indices(center, tol, selection)
+        if indices.size >= self.depth:
+            return self._get_array_full_spectrum(center, tol, dtype, squeeze, selection)
+        out = np.zeros((self.depth_z, self.height, self.width), np.float32)
+        selected_axis = self.x_axis[indices]
+        for z, y0, y1, block in self._iter_selected_blocks(indices):
+            spectra = block.reshape(-1, indices.size)
+            # Keep the original division by float32 ones, including IEEE
+            # behavior, and advanced-index layout before pooling reductions.
+            spectra = SpectrumNormalization.apply(spectra, selected_axis, "None")
+            selected = spectra[:, np.arange(indices.size)]
+            pooled = SpectralPooling.apply(selected, selected_axis, center, self.pooling)
             out[z, y0:y1] = pooled.reshape(y1-y0, self.width)
         out = ImageNormalization.apply(out, self.image_normalization, valid_mask=self.GetMaskArray().astype(bool))
         return (np.squeeze(out) if squeeze else out).astype(dtype, copy=False)
