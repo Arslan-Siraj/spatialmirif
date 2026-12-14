@@ -1,6 +1,6 @@
 # spatialmirif workflows
 
-A configurable, reproducible pipeline for constructing immunofluorescence (IF)-guided mid-infrared (MIR) hyperspectral patch datasets. The workflows operate on one tissue section at a time, starting from spatially aligned images and ending with paired raw and spectrally preprocessed datasets for machine learning.
+A configurable, reproducible pipeline for constructing immunofluorescence (IF)-guided mid-infrared (MIR) hyperspectral patch datasets. Workflows 1–5 operate on individual tissue sections, starting from spatially aligned images and producing raw and optionally preprocessed hyperspectral patch datasets. Workflow 6 prepares a multi-section, model-independent dataset with frozen labels and grouped splits without copying spectra.
 
 ## Workflow overview
 
@@ -13,6 +13,7 @@ The numbers indicate the recommended execution order. Each workflow is independe
 | 3 | [MIRPatchDataset](#3-mirpatchdataset) | Project annotations, select patches, perform spectral QC and generate optional patch overlays | [JSONC](configs/config_MIR_patch_dataset.jsonc) |
 | 4 | [MIRHyperspectralDataset](#4-mirhyperspectraldataset) | Extract raw hyperspectral patch tensors | [JSONC](configs/config_MIR_hyperspectral_dataset.jsonc) |
 | 5 | [MIRPatchSpectralPreprocessing](#5-mirpatchspectralpreprocessing) | Apply spectral preprocessing and generate diagnostic comparisons | [JSONC](configs/config_MIR_patch_spectral_preprocessing.jsonc) |
+| 6 | [MIRMLDatasetPreparation](#6-mirmldatasetpreparation) | Validate multiple sections, freeze supervision and grouped ML splits | [JSONC](configs/config_MIR_ML_dataset.jsonc) |
 
 ```mermaid
 flowchart TD
@@ -28,8 +29,11 @@ flowchart TD
     E -->|Raw tensor, labels, axis, index| F[5. MIRPatchSpectralPreprocessing]
     D -->|MIR annotation and measured-pixel masks| F
     R -->|Aligned MIR reference only| F
-    E --> G[Raw ML dataset]
-    F --> H[Preprocessed ML dataset]
+    E --> G[6. MIRMLDatasetPreparation]
+    F -. Alternative input for a separate sections/slides .-> G
+    D -. MIR annotations for optional pixel supervision .-> G
+    R -. MIR reference for optional pixel supervision .-> G
+    G --> H[Frozen development folds and independent test set]
 ```
 
 [Getting started](#getting-started) · [Run all workflows](#run-all-workflows-for-one-section) · [ML dataset format](#machine-learning-dataset-format) · [Reproducibility and reruns](#reproducibility-and-reruns)
@@ -46,7 +50,7 @@ python -m pip install -e ".[dev]"
 
 All scientific parameters, input paths, output options, units, and their meanings are explained in the corresponding annotated `.jsonc` files in [configs/](configs/). With native JSONC support installed, users provide the `.jsonc` file directly to the workflow; comments are handled internally and no conversion is required. Standard `.json` files remain supported. Generated metadata and status files remain standard JSON.
 
-Copy the appropriate template into your own experiment's configuration directory, set a unique `sample_name` (use the same identifier across the five configurations), and replace the example input/output paths. Use absolute paths when possible, particularly when mixing workflows: `IFPositivePlaqueDetection` resolves relative input paths against the working directory, whereas the other workflows resolve them relative to their configuration file. Use a separate output directory for each workflow and parameter combination. Keep confidential experimental files and sample-specific configurations outside the public repository.
+Copy the appropriate template into your own experiment's configuration directory, set a unique `sample_name` for each section (use the same identifier across its five section-level configurations), and replace the example input/output paths. Workflow 6 uses a single multi-section configuration with a `dataset_name` and a list of section identifiers and explicit source files for one spectral representation. Use absolute paths when possible, particularly when mixing workflows: `IFPositivePlaqueDetection` resolves relative input paths against the working directory, whereas the other workflows resolve them relative to their configuration file. Use a separate output directory for each workflow and parameter combination. Keep confidential experimental files and sample-specific configurations outside the public repository.
 
 > **Version compatibility:** the `.jsonc` examples and links below are for the JSONC-enabled package release (including its shared configuration reader and annotated templates). For earlier JSON-only versions, use the corresponding `.json` template and remove comments. The annotated files must be present in `configs/` for the JSONC template links and example commands to work.
 
@@ -412,6 +416,92 @@ print(result["preprocessed_file"])
 
 ---
 
+## 6. MIRMLDatasetPreparation
+
+[Python implementation](MIRMLDatasetPreparation.py) · [Annotated configuration](configs/config_MIR_ML_dataset.jsonc) · [Dataset loading](../ml_dataset/)
+
+### Description
+
+Prepares a multi-section, model-independent machine-learning dataset with fixed labels and grouped splits. Each run selects **one spectral representation**: raw Workflow 4 data or a Workflow 5 preprocessing representation such as `AsLS_SG`. Four explicit source files per section are required. The workflow checks patch identities, coordinates, label alignment, tensor dimensions and the shared spectral axis. It trusts the successfully completed upstream workflows: it does not repeat spectral QC, verify upstream status or preprocessing parameters, or re-register images. The representation is declared by the user; use consistently processed files. It references the original cubes; it never creates a combined hyperspectral array, modifies spectra, shuffles patch order, balances classes or removes patches. The number of sections and folds is configurable. No model training or learned feature transformations are performed.
+
+Optional pixel supervision requires only the existing projected IF original-ID labels on the MIR grid. Within positive patches, accepted plaque pixels are `1`; surrounding tissue is `-1` (ignored). Within final candidate-negative patches, all pixels are `0`, relying on the protection, tissue eligibility and measured-pixel QC previously applied by Workflow 3. The workflow checks bounds, target plaque presence and that no accepted plaque occurs in a negative patch; it does not independently verify physical mask alignment. Each supervised physical MIR coordinate is assigned to one patch per section (positive patches first, original patch order). Duplicate supervision becomes `-1`; source patches and their labels are unchanged. Only the final unique-pixel masks are stored.
+
+Independent test sections are specified explicitly. Remaining sections form development data, partitioned into configurable `StratifiedGroupKFold` folds or fixed validation assignments. `group_by` is `section_id` or `slide_id`; groups cannot cross development/test or training/validation. `shuffle: false` is the default. Section/slide grouping does not establish animal-level independence. For a paired raw/preprocessed comparison, prepare the first representation and then set `splitting.reuse_dataset_dir` in the second configuration to the first successful schema-v3 dataset. Reuse verifies ordered patch identities, labels, coordinates, grouping, spectral axis, exact split indices and optional final pixel supervision. Changed sections or labels require a new dataset version.
+
+### Input files
+
+| Configuration key | Source | Purpose |
+| --- | --- | --- |
+| `sections[].section_id`, `slide_id` | User-defined | Section identity must match the patch index sample; slide identity is required for slide grouping. |
+| `sections[].paths.spectral_patches_npy` | Workflow 4, `spectral_patches.npy`; or Workflow 5, `spectral_patches_<tag>.npy` | Selected hyperspectral tensor `(N,H,W,C)`. |
+| `sections[].paths.patch_labels_npy` | Workflow 4 or 5, `patch_labels.npy` | Binary patch targets in cube order. |
+| `sections[].paths.patch_index_csv` | Workflow 4 or 5, `patch_index.csv` | Patch IDs, coordinates and original plaque IDs. |
+| `sections[].paths.wavenumbers_cm1_npy` | Workflow 4 or 5, `wavenumbers_cm1.npy` | Spectral axis, identical across sections. |
+| `sections[].paths.mir_positive_ids_nrrd` | Workflow 3, `11_annotations/MIR_positive_plaque_original_IDs.nrrd` | Original plaque IDs on MIR grid; required only for pixel supervision. |
+| `splitting.reuse_dataset_dir` | Previous Workflow 6 (schema 3), `dataset_metadata.json`, `run_status.json`, `patch_index.csv`, `wavenumbers_cm1.npy`, `splits.npz`, `summary.csv`, optional `pixel_labels/` | Optional frozen source dataset; must be separate from the new output directory. |
+| `output_options.output_dir` | User-defined | Destination for the compact final dataset. |
+
+Use the explicit file paths and representation tag in the annotated JSONC. For raw data, select `Raw` and Workflow 4 files. For preprocessed data, select the Workflow 5 representation (e.g. `AsLS_SG`) and its matching four files. Do not mix representations within a run. With `supervision.generate_pixel_labels: false`, omit the plaque-ID mask for patch-only classification. `save_figures: false` is the default to minimize outputs; enable it only for optional QC figures. Schema 3 replaces the previous longer input schema; use the updated templates and prepare new frozen datasets.
+
+### Important output files
+
+| File or directory | Contents / downstream use |
+| --- | --- |
+| `patch_index.csv` | Global index, local array index, original patch metadata, section/slide identifiers, patch labels and fold assignments. |
+| `wavenumbers_cm1.npy` | Common spectral axis. |
+| `splits.npz` | Frozen global patch indices: `development`, `independent_test`, and `fold_01_train`, `fold_01_validation`, etc. |
+| `summary.csv` | One table of total, section, development, independent-test, and fold train/validation counts, including positive/negative patches before/after preparation and optional supervised pixel counts before/after deduplication. No patches are removed. |
+| `pixel_labels/{section}.npy` | Optional final `(N,H,W)` unique int8 supervision masks (`-1/0/1`). |
+| `dataset_metadata.json` | Resolved configuration, source paths and fingerprints, representation, geometry, operations, warnings and total counts. |
+| `run_status.json`, `run.log` | Execution status, frozen output checksums and progress. |
+| `QC/` | Optional PNG/PDF composition and split figures when `save_figures: true`. |
+
+Before/after counts refer to Workflow 6 inputs (already selected and spectrally QC-validated patches), not the earlier IF candidate pool. Input and output patch counts and labels must agree. When pixel supervision is enabled, duplicate supervised pixel occurrences may be ignored; counts distinguish these from unique supervised pixels. Cross-validation train sets overlap across folds and must not be summed to calculate dataset size.
+
+Preserve original source cubes at their recorded paths. Source cube SHA-256 hashing is enabled by default; `hash_inputs: false` records size and modification time instead. Small source files and frozen outputs are always hashed. `verify_hashes=True` in the loader additionally verifies recorded cube SHA-256 values. Full `CheckInputs` checks the four core files, optional plaque-ID masks and splits, and records source fingerprints in memory without writing outputs. With `hash_inputs: true`, hashing reads the cubes but does not process spectral values. The workflow publishes outputs only after success, using `<output_dir>.partial`; existing partial/backup directories require review before rerun.
+
+### Command line
+
+```bash
+python spatialmirif/workflows/MIRMLDatasetPreparation.py --config-json spatialmirif/workflows/configs/config_MIR_ML_dataset.jsonc --check-inputs
+python spatialmirif/workflows/MIRMLDatasetPreparation.py --config-json spatialmirif/workflows/configs/config_MIR_ML_dataset.jsonc
+```
+
+### Python API
+
+```python
+from spatialmirif.workflows import MIRMLDatasetPreparation
+
+raw_out = MIRMLDatasetPreparation.RunFromConfig("configs/ML_Raw.jsonc")
+pre_out = MIRMLDatasetPreparation.RunFromConfig("configs/ML_AsLS_SG.jsonc")
+```
+
+Use separate output directories and set `reuse_dataset_dir` in the second configuration to the first output directory. The data loader retrieves source spectra using memory-mapped arrays; it does not train models or apply preprocessing:
+
+```python
+from spatialmirif.ml_dataset import MIRDataset
+
+# Representation is read from the selected output directory.
+dataset = MIRDataset("/path/to/ML_Raw")
+train = dataset.get_split(fold=1, split="train")
+validation = dataset.get_split(fold=1, split="validation")
+final_development = dataset.get_split(split="development")
+test = dataset.get_split(split="independent_test")
+patch, label = train[0]  # (H,W,C), scalar patch label
+
+# Only when pixel supervision was enabled:
+pixel_train = dataset.get_split(fold=1, split="train", target="pixel")
+spectrum, pixel_label = pixel_train[0]
+mask_train = dataset.get_split(fold=1, split="train", target="pixel_mask")
+patch, pixel_mask = mask_train[0]
+```
+
+For pixel segmentation, ignore label `-1` during loss and evaluation and skip all-ignored batches in the external ML training code. Reserve independent testing for the final model. Fit learned scaling, PCA, feature selection, early stopping and thresholds on development data only. Evaluation on curated patches does not establish whole-tissue or animal-level generalization.
+
+[Back to overview](#workflow-overview)
+
+---
+
 ## Run all workflows for one section
 
 After preparing five private JSONC files with consistent source and destination paths, the following Python runner executes the workflow classes in order. Update `config_dir` to the location of your configurations. Each workflow still performs its own input validation. The paths in later configurations must refer to the actual preceding outputs; paths are not automatically wired between workflows.
@@ -443,7 +533,7 @@ for workflow, filename in pipeline:
     results[workflow.__name__] = workflow.RunFromConfig(config_dir / filename)
 ```
 
-For independent runs, call only the desired workflow. Existing upstream results can be reused if their geometry, manifest, label order and provenance remain valid. Enable `generate_patch_overlays` in Workflow 3 to include stage 15 in the normal sequence; no sixth workflow or configuration is needed. This example deliberately does not skip existing outputs; see the rerun guidance below.
+Run Workflow 6 once per selected representation after completing the required section-level datasets, rather than calling it once per section. Workflow 5 is optional when using raw spectra only. For independent runs, call only the desired workflow. Existing upstream results can be reused if their geometry, manifest, label order and provenance remain valid. Enable `generate_patch_overlays` in Workflow 3 to include stage 15 in the normal sequence; no separate overlay workflow or configuration is needed. This example deliberately does not skip existing outputs; see the rerun guidance below.
 
 ## Machine learning dataset format
 
@@ -489,7 +579,7 @@ print("Positive:", int((y == 1).sum()))
 print("Candidate-negative:", int((y == 0).sum()))
 ```
 
-For comparative ML experiments, use identical training, validation and test partitions for the two representations. Where multiple sections or animals are available, group partitions by the appropriate biological unit to avoid spatial/biological leakage. These five workflows prepare datasets; they do not train or validate a classifier.
+For comparative ML experiments, use identical training, validation and test partitions for the two representations. Group partitions by section or slide as appropriate for the study design; verify biological independence separately. Workflow 6 freezes the shared partitions and optional pixel supervision. The six workflows prepare datasets; they do not train or evaluate a classifier.
 
 ## Reproducibility and reruns
 
@@ -497,7 +587,8 @@ For comparative ML experiments, use identical training, validation and test part
 - Set `overwrite_existing: false` to protect existing outputs. Use new output directories for different parameter sets or explicitly enable overwrite after review. Workflows do not automatically invalidate downstream datasets when upstream selection or settings change.
 - Workflow 3 must complete full spectral QC for the complete chain. Workflow 4 may report `partial_success` when optional diagnostics fail and continuation is enabled; inspect the report rather than treating this as unqualified success.
 - Workflow 3 publishes optional patch overlays using `15_patch_overlays.partial`. Inspect any residual `.partial` or `.backup` directory before retrying; use the overlay-only API or CLI to regenerate figures without changing the existing dataset.
-- Workflow 4 stages its tensor in `spectral_patches.partial.npy` during extraction. Workflow 5 stages its entire result directory using `.partial`. Neither provides automatic resume from an interrupted extraction/processing run.
+- Workflow 4 stages its tensor in `spectral_patches.partial.npy` during extraction. Workflows 5 and 6 stage their entire result directories using `.partial`. These workflows do not provide automatic resume from an interrupted run.
+- Workflow 6 references existing hyperspectral patch tensors by absolute path. Preserve the source arrays and frozen outputs; source fingerprints and frozen output checksums detect changes. Use a new versioned output directory when changing the section list, patch labels or supervision. `reuse_dataset_dir` can reuse assignments for a new spectral representation after identity checks.
 - Keep the annotated configuration, effective settings, source provenance and generated metadata with each experiment. All parameter documentation is maintained in the linked JSONC templates; the workflow implementations remain the authoritative source of validation and behavior.
 - Run the package tests with `python -m pytest -q` after an installation or update. Synthetic tests do not require confidential experimental data.
 

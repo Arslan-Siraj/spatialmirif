@@ -12,14 +12,13 @@ keywords = ["mid-infrared", "immunofluorescence", "spatialdata", "hyperspectral 
 dependencies = [
  "numpy>=2.0", "zarr>=3.0", "dask[array]>=2026.3.0", "spatialdata>=0.8,<0.9",
  "SimpleITK>=2.4", "scipy>=1.12", "scikit-image>=0.24",
- "scikit-learn>=1.5", "matplotlib>=3.9"
+ "scikit-learn>=1.5", "matplotlib>=3.9", "pandas>=2.2"
 ]
 
 [project.optional-dependencies]
 segmentation = [
     "opencv-python>=4.10",
 ]
-
 dev = [
     "pytest>=8",
     "build>=1.2",
@@ -36,4 +35,4 @@ include = ["spatialmirif*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"spatialmirif.workflows" = ["configs/*.json"]
+"spatialmirif.workflows" = ["configs/*.json", "configs/*.jsonc"]

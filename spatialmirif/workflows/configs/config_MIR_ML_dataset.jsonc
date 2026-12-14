@@ -1,0 +1,78 @@
+// MIRMLDatasetPreparation — one spectral representation per run.
+// Four required files per section; the projected plaque-ID mask is required only
+// when generate_pixel_labels is true. Use already validated Workflow 4/5 outputs.
+// No source discovery, spectral transformations, shuffling by default, or combined cubes.
+// The representation name is user-declared; use consistent preprocessing across sections.
+// section_id matches source patch-index sample; slide_id is required for slide grouping.
+// For Raw use Workflow 4 files. For AsLS_SG (or another tag) use the matching Workflow 5 files.
+// Relative paths resolve against this configuration. Add any number of sections.
+{
+  "$schema_version": 3,
+  "dataset_name": "example_MIR_ML_dataset",
+  "spectral_representation": "Raw",
+  "sections": [
+    {
+      "section_id": "example_A",
+      "slide_id": "slide_A",
+      "paths": {
+        "spectral_patches_npy": "example_A/workflow4_raw/spectral_patches.npy",
+        "patch_labels_npy": "example_A/workflow4_raw/patch_labels.npy",
+        "patch_index_csv": "example_A/workflow4_raw/patch_index.csv",
+        "wavenumbers_cm1_npy": "example_A/workflow4_raw/wavenumbers_cm1.npy",
+        "mir_positive_ids_nrrd": "example_A/workflow3_patches/11_annotations/MIR_positive_plaque_original_IDs.nrrd"
+      }
+    },
+    {
+      "section_id": "example_B",
+      "slide_id": "slide_B",
+      "paths": {
+        "spectral_patches_npy": "example_B/workflow4_raw/spectral_patches.npy",
+        "patch_labels_npy": "example_B/workflow4_raw/patch_labels.npy",
+        "patch_index_csv": "example_B/workflow4_raw/patch_index.csv",
+        "wavenumbers_cm1_npy": "example_B/workflow4_raw/wavenumbers_cm1.npy",
+        "mir_positive_ids_nrrd": "example_B/workflow3_patches/11_annotations/MIR_positive_plaque_original_IDs.nrrd"
+      }
+    },
+    {
+      "section_id": "example_C",
+      "slide_id": "slide_C",
+      "paths": {
+        "spectral_patches_npy": "example_C/workflow4_raw/spectral_patches.npy",
+        "patch_labels_npy": "example_C/workflow4_raw/patch_labels.npy",
+        "patch_index_csv": "example_C/workflow4_raw/patch_index.csv",
+        "wavenumbers_cm1_npy": "example_C/workflow4_raw/wavenumbers_cm1.npy",
+        "mir_positive_ids_nrrd": "example_C/workflow3_patches/11_annotations/MIR_positive_plaque_original_IDs.nrrd"
+      }
+    }
+  ],
+  // Test sections are locked. Other complete groups form development folds.
+  // group_by: section_id or slide_id; n_splits <= number of development groups.
+  // shuffle=false by default; random_seed is used only if shuffle=true.
+  // fixed_validation_folds: optional mapping of fold numbers to validation section lists.
+  // reuse_dataset_dir: previous successful schema-v3 dataset; verifies identities and splits.
+  "splitting": {
+    "independent_test_sections": [
+      "example_C"
+    ],
+    "method": "StratifiedGroupKFold",
+    "group_by": "section_id",
+    "n_splits": 2,
+    "shuffle": false,
+    "random_seed": 42,
+    "fixed_validation_folds": null,
+    "reuse_dataset_dir": null
+  },
+  // False: patch-level targets only; omit mir_positive_ids_nrrd for each section.
+  // True: label accepted plaque pixels and final negative patches; ignore duplicate supervision.
+  "supervision": {
+    "generate_pixel_labels": true
+  },
+  // One output directory per representation. save_figures=false keeps outputs compact.
+  // hash_inputs=true hashes source cubes; false records their size and modification time.
+  "output_options": {
+    "output_dir": "./example_ML_dataset_Raw",
+    "overwrite_existing": false,
+    "save_figures": false,
+    "hash_inputs": true
+  }
+}
