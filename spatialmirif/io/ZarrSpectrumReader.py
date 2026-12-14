@@ -187,11 +187,77 @@ class ZarrSpectrumReader(SpatialReaderMixin):
             ys.resize((self.depth,), refcheck=False)
         ys[:] = values
         return ys
-    def GetSpectra(self, indices):
+    def _get_spectra_original(self, indices):
         ids = np.asarray(indices, dtype=np.int64).reshape(-1)
         if ids.size == 0:
             return np.zeros((0, self.depth), dtype=np.float32)
         spectra = np.stack([self._raw_spectrum(i) for i in ids], axis=0)
+        return self._process_spectra(spectra)
+    def _iter_bulk_spectra(self, ids):
+        """Yield original output positions and raw spectra, grouped by spatial chunk.
+
+        Use the existing Dask cube; one spatial tile at a time, no persistent cache.
+        Oversized tiles and unsupported chunk metadata use original pixel reads.
+        """
+        cube = self._cube_dask
+        spatial_chunks = getattr(cube, "chunks", None)
+        if spatial_chunks is None:
+            spatial_chunks = ()
+        spatial_chunks = spatial_chunks[:-1]
+        if (len(spatial_chunks) != cube.ndim - 1 or
+                any(not isinstance(c, tuple) or not c or
+                    any(not isinstance(v, (int, np.integer)) or v <= 0 for v in c)
+                    for c in spatial_chunks)):
+            for i, index in enumerate(ids):
+                yield np.array([i]), self._raw_spectrum(index)[None, :]
+            return
+        # Convert linear indices using the historical Z,Y,X convention.
+        coords = np.unravel_index(ids, (self.depth_z, self.height, self.width))
+        if self.data.ndim == 3:
+            coords = coords[1:]
+        edges = [np.r_[0, np.cumsum(c)] for c in spatial_chunks]
+        groups = {}
+        for i, key in enumerate(zip(*(np.searchsorted(e[1:], c, side="right")
+                                      for e, c in zip(edges, coords)))):
+            groups.setdefault(key, []).append(i)
+        budget = 128 * 1024**2
+        for key, positions in groups.items():
+            positions = np.asarray(positions, dtype=np.intp)
+            if positions.size == 1:
+                yield positions, self._raw_spectrum(ids[positions[0]])[None, :]
+                continue
+            # Bound the actual spatial rectangle, not the whole hyperspectral cube.
+            local = [c[positions] for c in coords]
+            lo = [int(c.min()) for c in local]
+            hi = [int(c.max()) + 1 for c in local]
+            shape = tuple(b-a for a,b in zip(lo,hi)) + (self.depth,)
+            # Include native materialization and float32 conversion in the estimate.
+            if int(np.prod(shape, dtype=np.int64)) * (np.dtype(cube.dtype).itemsize + 4) > budget:
+                for i in positions:
+                    yield np.array([i]), self._raw_spectrum(ids[i])[None, :]
+                continue
+            tile = np.asarray(cube[tuple(slice(a,b) for a,b in zip(lo,hi)) + (slice(None),)].compute())
+            selected = tile[tuple(c-a for c,a in zip(local,lo)) + (slice(None),)]
+            yield positions, np.asarray(selected, dtype=np.float32)
+            del tile, selected
+
+    def GetSpectra(self, indices):
+        """Retrieve complete spectra in request order, retaining duplicates."""
+        if (type(self) is not ZarrSpectrumReader or "_raw_spectrum" in self.__dict__
+                or "_position_from_linear" in self.__dict__):
+            return self._get_spectra_original(indices)
+        ids = np.asarray(indices, dtype=np.int64).reshape(-1)
+        if ids.size == 0:
+            return np.zeros((0, self.depth), dtype=np.float32)
+        invalid = ids[(ids < 0) | (ids >= self.number_of_spectra)]
+        if invalid.size:
+            raise IndexError(int(invalid[0]))
+        if ids.size == 1:
+            return self._get_spectra_original(ids)
+        spectra = np.empty((ids.size, self.depth), dtype=np.float32)
+        for positions, raw in self._iter_bulk_spectra(ids):
+            spectra[positions] = raw
+        # Normalize the entire returned matrix exactly as before.
         return self._process_spectra(spectra)
     def _iter_blocks(self):
         for z in range(self.depth_z):
