@@ -334,6 +334,45 @@ class SpectralRatioImaging:
         name = name or f"MIR_{_tag(selected['requested_cm_1'])}"
         return self._export(name, image, {"operation": "band_mean", "band": selected}, use_tissue_mask=use_tissue_mask, **display)
 
+    def _prepare_ratio_bands(self, n, ns, d, ds, offset_mode):
+        """Materialize reusable 2D float64 bands, retaining their Dask chunking.
+
+        Cache only for one batch (or one numerator-max ratio). Never cache the
+        hyperspectral cube. Oversized pairs keep the original lazy path.
+        """
+        import dask
+        import dask.array as da
+        from collections import OrderedDict
+
+        cache = getattr(self, "_ratio_batch_cache", None)
+        if cache is None:
+            if offset_mode != "numerator_max":
+                return n, d
+            cache = OrderedDict()
+        limit = 256 * 1024**2
+        nk, dk = tuple(ns["channel_indices"]), tuple(ds["channel_indices"])
+        graphs = {nk: n, dk: d}
+        sizes = {k: int(a.nbytes) for k, a in graphs.items()}
+        if sum(sizes.values()) > limit:
+            return n, d
+        missing = [k for k in graphs if k not in cache]
+        # Protect both bands of this ratio while evicting older entries.
+        required = sum(sizes[k] for k in missing)
+        while sum(a.nbytes for a in cache.values()) + required > limit:
+            victim = next(k for k in cache if k not in graphs)
+            del cache[victim]
+        if missing:
+            # Compute together so Dask may share source-chunk reads.
+            arrays = dask.compute(*(graphs[k] for k in missing))
+            for k, array in zip(missing, arrays):
+                # Preserve the original reduction chunk boundaries (including max).
+                # name=False avoids hashing entire materialized images. Cache the
+                # resulting graph too, to avoid copying the same NumPy band again.
+                cache[k] = da.from_array(array, chunks=graphs[k].chunks, name=False)
+        for k in graphs:
+            cache.move_to_end(k)
+        return cache[nk], cache[dk]
+
     def GenerateRatioImage(self, numerator, denominator, *, name=None,
                            epsilon=None, offset=0.0, offset_mode="constant",
                            max_distance_cm1=None, **display):
@@ -349,9 +388,10 @@ class SpectralRatioImaging:
         if offset_mode not in ("constant", "numerator_max"):
             raise ValueError("offset_mode must be constant or numerator_max")
         section_max = None
+        if offset_mode == "numerator_max" and float(offset) != 0.0:
+            raise ValueError("Do not supply an explicit offset with numerator_max")
+        n, d = self._prepare_ratio_bands(n, ns, d, ds, offset_mode)
         if offset_mode == "numerator_max":
-            if float(offset) != 0.0:
-                raise ValueError("Do not supply an explicit offset with numerator_max")
             section_max = float(n.max().compute())
             if not np.isfinite(section_max):
                 raise ValueError("Full-section numerator maximum is not finite")
@@ -368,8 +408,22 @@ class SpectralRatioImaging:
 
     def GenerateRatioImages(self, ratios, **display):
         """Batch mapping: name -> {numerator, denominator, optional settings}."""
-        return {name: self.GenerateRatioImage(name=name, **{**display, **spec})
-                for name, spec in ratios.items()}
+        from collections import OrderedDict
+        previous = getattr(self, "_ratio_batch_cache", None)
+        self._ratio_batch_cache = OrderedDict()
+        try:
+            items = ratios.items()
+            try:
+                from tqdm.auto import tqdm
+            except ImportError:
+                pass
+            else:
+                items = tqdm(items, total=len(ratios), desc="MIR ratio images",
+                             unit="image", dynamic_ncols=True)
+            return {name: self.GenerateRatioImage(name=name, **{**display, **spec})
+                    for name, spec in items}
+        finally:
+            self._ratio_batch_cache = previous
 
     @staticmethod
     def CheckContrast(nrrd_path, *, vmin=None, vmax=None, gamma=1.0, percentiles=(2, 98)):
