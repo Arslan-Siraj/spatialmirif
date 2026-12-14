@@ -27,6 +27,122 @@ from ..segmentation import tissue,thresholding,annotations,blobs,components,meas
 from ..segmentation.qc_groups import EXCLUSIVE_GROUPS
 
 
+
+
+def _save_workflow_size_distributions(rows, *, save_dir, sample_name,
+                                      min_radius_um, max_radius_um,
+                                      enabled, accepted_only=False):
+    """Plot measured radius and physical area; never modify candidate rows."""
+    from matplotlib import pyplot as plt
+    import math
+
+    lo, hi = float(min_radius_um), float(max_radius_um)
+    if not (math.isfinite(lo) and math.isfinite(hi) and 0 <= lo <= hi):
+        raise ValueError('Invalid size plot thresholds')
+    # Candidate review uses the original continuous histogram, not categories.
+    if not accepted_only:
+        save_dir = Path(save_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
+        for key, unit, xlabel, suffix, lower, upper, title in (
+            ('equivalent_radius_um', 'µm', 'Segmented equivalent radius (µm)',
+             'size_distribution', lo, hi, 'Candidate size distribution before size filtering'),
+            ('area_um2', 'µm²', 'Segmented area (µm²)', 'area_distribution',
+             math.pi*lo**2, math.pi*hi**2, 'Candidate area distribution before size filtering'),
+        ):
+            values = [float(r[key]) for r in rows if np.isfinite(float(r[key]))]
+            fig, ax = plt.subplots(figsize=(10, 5))
+            try:
+                if values:
+                    ax.hist(values, bins=40, edgecolor='white')
+                fmt = '.2f' if key == 'area_um2' else 'g'
+                note = '' if enabled else ' (QC disabled)'
+                ax.axvline(lower, color='red', ls='--', label=f'Min {lower:{fmt}} {unit}{note}')
+                ax.axvline(upper, color='orange', ls='--', label=f'Max {upper:{fmt}} {unit}{note}')
+                ax.set(xlabel=xlabel, ylabel='Candidate count', title=title)
+                ax.legend()
+                stem = f'4_4_filtering_{sample_name}_{suffix}'
+                for ext in ('png', 'pdf'):
+                    fig.savefig(save_dir / f'{stem}.{ext}', dpi=200, bbox_inches='tight')
+            finally:
+                plt.close(fig)
+        return
+    selected = [r for r in rows if not accepted_only or r['final_accepted']]
+    population = 'final accepted plaques' if accepted_only else 'all candidates before QC'
+    color = 'forestgreen' if accepted_only else 'steelblue'
+    # Interior reference bins are retained; QC boundaries are always included.
+    edges = sorted({0., lo, hi, 8., 10., 12., 16., 20., 30., 40., 50.})
+    # Do not subdivide the below-minimum or above-maximum classes.
+    edges = [x for x in edges if x == 0 or lo <= x <= hi]
+    save_dir = Path(save_dir)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    for key, unit, xlabel in (
+        ('equivalent_radius_um', 'µm', 'Equivalent radius (µm)'),
+        ('area_um2', 'µm²', 'Segmented plaque area (µm²)'),
+    ):
+        convert = (lambda x: math.pi*x*x) if key == 'area_um2' else (lambda x: x)
+        lower, upper = convert(lo), convert(hi)
+        cuts = np.asarray([convert(x) for x in edges], dtype=float)
+        # Explicit strict outside classes, including equality at the upper QC
+        # bound in the accepted interval, just as size.review_equivalent_radius.
+        fmt = (lambda x: f'{x:.2f}'.rstrip('0').rstrip('.')) if key == 'area_um2' else (lambda x: f'{x:g}')
+        intervals = []
+        if lower > 0:
+            intervals.append((0., lower, False, f'<{fmt(lower)}', 'below'))
+        inner = cuts[(cuts >= lower) & (cuts <= upper)]
+        if lower == upper:
+            intervals.append((lower, upper, True, f'={fmt(lower)}', 'within'))
+        else:
+            for i, (a, b) in enumerate(zip(inner[:-1], inner[1:])):
+                last = i == len(inner)-2
+                intervals.append((a, b, last, f'{fmt(a)}–{fmt(b)}', 'within'))
+        intervals.append((upper, np.inf, False, f'>{fmt(upper)}', 'above'))
+        values = []
+        for row in selected:
+            try:
+                v = float(row[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(v) and v >= 0:
+                values.append(v)
+        values = np.asarray(values, dtype=float)
+        counts = []
+        for a,b,closed,label,kind in intervals:
+            if kind == 'above':
+                mask = values > a
+            else:
+                mask = (values >= a) & ((values <= b) if closed else (values < b))
+            counts.append(int(mask.sum()))
+        if sum(counts) != len(values):
+            raise RuntimeError('Size distribution bins do not cover all finite measurements')
+        fig, ax = plt.subplots(figsize=(13, 5.5))
+        try:
+            colors = [('#c44e52' if kind != 'within' and enabled else color)
+                      for _,_,_,_,kind in intervals]
+            bars = ax.bar(range(len(counts)), counts, width=.7, color=colors)
+            ax.bar_label(bars, labels=[str(n) for n in counts], padding=3, fontsize=9)
+            ax.set_xticks(range(len(counts)), [v[3] for v in intervals],
+                          rotation=25 if key == 'area_um2' else 0,
+                          ha='right' if key == 'area_um2' else 'center')
+            ax.set(xlabel=xlabel, ylabel='Number of accepted plaques' if accepted_only else 'Candidate count',
+                   title=f'{sample_name}: {population} — {xlabel}\n'
+                         f'{len(values):,} measured of {len(selected):,}; '
+                         f'size QC {"enabled" if enabled else "disabled"}')
+            ax.text(.99,.97, f'QC range: {fmt(lower)}–{fmt(upper)} {unit} (inclusive)'
+                    + ('; area boundaries rounded for display' if key == 'area_um2' else ''),
+                    transform=ax.transAxes, ha='right', va='top', fontsize=9)
+            ax.set_ylim(0, max(1, max(counts, default=0)*1.27)); ax.grid(axis='y', alpha=.2)
+            if accepted_only:
+                stem = f'{sample_name}_final_accepted_plaque_' + ('area_distribution' if key == 'area_um2' else 'radius_distribution')
+                dpi = 150
+            else:
+                stem = f'4_4_filtering_{sample_name}_' + ('area_distribution' if key == 'area_um2' else 'size_distribution')
+                dpi = 200
+            fig.tight_layout()
+            for ext in ('png','pdf'):
+                fig.savefig(save_dir / f'{stem}.{ext}', dpi=dpi, bbox_inches='tight')
+        finally:
+            plt.close(fig)
+
 class IFPositivePlaqueDetection:
     """Stepwise IF pipeline, plus a one-command JSON-driven entry point."""
 
@@ -261,6 +377,10 @@ class IFPositivePlaqueDetection:
             enabled=p['QC_SIZE'],image=self.raw if opts.get('save_review_figures',True) else None,
             reference=self.source,save_dir=self.stage(10,'candidate_measurements')/'size_review',
             sample_name=self.sample_name)
+        _save_workflow_size_distributions(size_result['rows'],
+            save_dir=self.stage(10,'candidate_measurements')/'size_review',
+            sample_name=self.sample_name, min_radius_um=p['QC_MIN_RADIUS_UM'],
+            max_radius_um=p['QC_MAX_RADIUS_UM'], enabled=p['QC_SIZE'])
         done('below_min_radius',len(size_result['below_ids']))
         done('above_max_radius',len(size_result['above_ids']))
 
@@ -302,8 +422,10 @@ class IFPositivePlaqueDetection:
             review.save_final_overview(self.raw,self.candidates['labels'],
                 self.curation['rows'],save_dir=self.stage(14,'final_curation'),
                 sample_name=self.sample_name)
-            review.save_radius_distribution(self.curation['rows'],
-                save_dir=self.stage(14,'final_curation'),sample_name=self.sample_name)
+            _save_workflow_size_distributions(self.curation['rows'],
+                save_dir=self.stage(14,'final_curation'),sample_name=self.sample_name,
+                min_radius_um=p['QC_MIN_RADIUS_UM'],max_radius_um=p['QC_MAX_RADIUS_UM'],
+                enabled=p['QC_SIZE'],accepted_only=True)
 
         log.info('13/15 | Export masks for conservative MIR-negative sampling')
         # Protect both accepted and uncertain IF candidates from 'negative' sampling.
