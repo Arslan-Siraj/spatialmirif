@@ -57,6 +57,7 @@ DEFAULTS = {
     'output_options': {'overwrite_existing': False, 'copy_raw_cube': False,
                        'num_workers': 1,
                        'save_figures': True, 'show_figures': False, 'show_progress': True,
+                       'figure_workers': 1,
                        'export_baseline_corrected': False,
                        'individual_positive_figures': True, 'combined_positive_figures': True,
                        'figure_formats': ['png', 'pdf'], 'dpi': 600}
@@ -191,6 +192,7 @@ def read_config(path):
     if r['vmin'] is not None and r['vmax'] is not None and r['vmin'] >= r['vmax']:
         raise ValueError('vmax must exceed vmin')
     _positive_int(o['dpi'], 'dpi')
+    _positive_int(o['figure_workers'], 'figure_workers')
     _positive_int(o['num_workers'], 'num_workers')
     if not o['figure_formats'] or not set(o['figure_formats']) <= {'png', 'pdf'}:
         raise ValueError('figure_formats must contain png and/or pdf')
@@ -462,7 +464,29 @@ def compute_ratios(axis,examples,cfg):
     return result,audit,contrasts,tag,label
 
 
-def diagnostics(cfg,out,axis,examples,reference,labels,full_means):
+# Optional process-parallel diagnostic figure export.
+def diagnostics(cfg,out,axis,examples,reference,labels,full_means,*,logger=None):
+    import matplotlib.pyplot as plt
+    from .._parallel_figures import figure_exporter
+    o = cfg['output_options']
+    a = cfg['spectral_analysis']
+    nr = 1 + len(a['zoom_ranges_cm1'])
+    npos = sum(e['label'] == 1 for e in examples)
+    nfig = (3 + 2 * nr + (nr * npos if o['individual_positive_figures'] else 0)
+            + (nr - 1 if o['combined_positive_figures'] else 0)
+            + len(a['map_wavenumbers_cm1']) + (2 if cfg['ratio_imaging']['enabled'] else 0))
+    with figure_exporter(workers=o.get('figure_workers', 1),
+                         show=o['show_figures'], progress=o['show_progress'],
+                         save=o['save_figures'], total=nfig) as exporter:
+        result = _diagnostics_impl(cfg,out,axis,examples,reference,labels,full_means,exporter)
+    # All exports are complete before Workflow 5 can publish its output.
+    (logger or logging.getLogger(__name__)).info(
+        'FIGURE_EXPORT | parallel=%d | serial=%d | summed_save_seconds=%.6f',
+        exporter.parallel_jobs, exporter.serial_jobs, exporter.save_seconds)
+    return result
+
+
+def _diagnostics_impl(cfg,out,axis,examples,reference,labels,full_means,exporter):
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap,BoundaryNorm,PowerNorm,TwoSlopeNorm
     from matplotlib.patches import Rectangle,Patch
@@ -473,11 +497,14 @@ def diagnostics(cfg,out,axis,examples,reference,labels,full_means):
     gray=plt.get_cmap('gray').copy(); gray.set_bad(r['background']); div=plt.get_cmap('RdBu_r').copy();div.set_bad(r['background'])
     rng=np.random.default_rng(a['random_seed']); minpix=a['minimum_region_pixels']
     def finish(fig,name):
-        if o['save_figures']:
-            for ext in o['figure_formats']:
-                path=figs/f'{name}.{ext}';fig.savefig(path,dpi=o['dpi'],bbox_inches='tight',facecolor='white');figures.append(str(path.relative_to(out)))
-        if o['show_figures']: plt.show()
-        plt.close(fig)
+        try:
+            if o['save_figures']:
+                paths = [figs/f'{name}.{ext}' for ext in o['figure_formats']]
+                exporter.submit(fig, paths, o['dpi'])
+                figures.extend(str(path.relative_to(out)) for path in paths)
+            if o['show_figures']: plt.show()
+        finally:
+            plt.close(fig)
     def format_ax(ax,key,lo,hi):
         ax.set(title=titles[key],xlabel='Wavenumber (cm⁻¹)',ylabel='d²A/dν²' if key=='d2' else 'MIR intensity',xlim=(hi,lo))
         if r['numerator'][1]>=lo and r['numerator'][0]<=hi: ax.axvspan(r['numerator'][0],r['numerator'][1],color='gray',alpha=.12)
@@ -783,7 +810,14 @@ def run(config_json, *, check_only=False):
         for e in examples:
             i = e['i']; e.update(raw=np.asarray(X[i]),bc=example_bc[i],pre=np.asarray(pre[i]),d2=example_d2[i])
         logger.info('DIAGNOSTICS | selected examples=%d', len(examples))
-        result = diagnostics(cfg,stage,axis,examples,annotations['reference'],labels,{'raw':raw_means,'pre':pre_means,'d2':d2_means})
+        from time import perf_counter
+        diagnostic_start = perf_counter()
+        logger.info('DIAGNOSTICS | requested figure workers=%d', opts['figure_workers'])
+        result = diagnostics(cfg,stage,axis,examples,annotations['reference'],labels,{'raw':raw_means,'pre':pre_means,'d2':d2_means},logger=logger)
+        diagnostic_elapsed = perf_counter() - diagnostic_start
+        logger.info('DIAGNOSTICS_COMPLETE | seconds=%.6f', diagnostic_elapsed)
+        if opts['show_progress']:
+            print(f'Diagnostics complete: {diagnostic_elapsed:.3f}s', flush=True)
         for e in examples:
             for k in ('raw','bc','pre','d2'): e.pop(k,None)
         del pre; pre=None
