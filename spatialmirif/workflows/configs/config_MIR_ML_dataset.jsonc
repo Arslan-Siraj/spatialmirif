@@ -63,7 +63,7 @@
     "reuse_dataset_dir": null
   },
   // False: patch-level targets only; omit mir_positive_ids_nrrd for each section.
-  // True: label accepted plaque pixels and final negative patches; ignore duplicate supervision.
+  // True: label accepted plaque pixels and final negative patches; retain all valid labels, including overlapping coordinates.
   "supervision": {
     "generate_pixel_labels": true
   },

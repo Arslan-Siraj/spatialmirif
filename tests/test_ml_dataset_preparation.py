@@ -149,16 +149,20 @@ def test_pixel_targets_and_loader(tmp_path,monkeypatch):
     c,p=config(tmp_path,3,pixel=True)
     monkeypatch.setattr(wf,'read_positive_ids',lambda ap:masks());save(c,p)
     MIRMLDatasetPreparation.RunFromConfig(p);d=MIRDataset(c['output_options']['output_dir'])
-    unique=np.load(d.root/'pixel_labels/s0.npy')
+    targets=np.load(d.root/'pixel_labels/s0.npy')
     summary=pd.read_csv(d.root/'summary.csv');r=summary.loc[summary.section_id.eq('s0')].iloc[0]
-    assert r.positive_pixels_before==4 and (unique==1).sum()==2 and (unique==0).sum()==8
-    assert r.supervised_pixels_before==12 and r.supervised_pixels_after==10 and r.duplicate_supervision_ignored==2
+    assert r.positive_pixels_before==4 and (targets==1).sum()==4 and (targets==0).sum()==8
+    assert r.supervised_pixels_before==12 and r.supervised_pixels_after==12 and r.supervised_pixels_removed==0
     assert r.patches_before==r.patches_after==4 and r.patches_removed==0
     assert len(list((d.root/'pixel_labels').glob('*.npy')))==3
-    view=d.get_split(split='independent_test',target='pixel');assert len(view)==10 and view[0][0].shape==(4,)
+    view=d.get_split(split='independent_test',target='pixel');assert len(view)==12 and view[0][0].shape==(4,)
     v=d.get_split(split='independent_test',target='pixel_mask');assert v[0][1].shape==(2,2)
     # Positive windows share the two accepted pixels; background stays ignored.
-    assert (unique[1]==-1).all()
+    assert (targets[0]==1).sum()==2 and (targets[1]==1).sum()==2
+    assert (targets[:2]==-1).sum()==4
+    assert (targets[2:]==0).all()
+    assert d.metadata['pixel_label_policy']=='all_patch_occurrences'
+    assert r.pixel_occurrences==16
     idx=pd.read_csv(Path(c['sections'][0]['paths']['patch_index_csv']))
     m=masks();m[0,4]=3
     with pytest.raises(ValueError,match='overlaps accepted plaque'): build_pixel_labels(idx,m,(2,2))
@@ -284,3 +288,69 @@ def test_no_repeat_spectral_qc_or_source_mutation(tmp_path):
     MIRMLDatasetPreparation.RunFromConfig(p)
     assert f.read_bytes()==original
     assert np.isnan(MIRDataset(c['output_options']['output_dir'])[0][0][0,0,0])
+
+
+def test_overlapping_positive_and_negative_occurrences_preserved(tmp_path):
+    c,_=config(tmp_path,3,pixel=True)
+    idx=pd.read_csv(c['sections'][0]['paths']['patch_index_csv'])
+    # Deliberately overlap negative windows, while preserving valid upstream labels.
+    idx.loc[3,['x0','y0','x1','y1']]=[4,1,6,3]
+    a,counts=build_pixel_labels(idx,masks(),(2,2))
+    assert (a[:2]==1).sum()==4
+    assert (a[2:]==0).all()
+    assert counts['n_negative_pixels']==8
+    order=[3,1,2,0]
+    b,other=build_pixel_labels(idx.iloc[order],masks(),(2,2))
+    np.testing.assert_array_equal(b,a[order])
+    assert counts==other
+
+
+def test_full_pixel_masks_reuse_and_qc(tmp_path,monkeypatch):
+    c,p=config(tmp_path,3,pixel=True)
+    monkeypatch.setattr(wf,'read_positive_ids',lambda _:masks())
+    c['output_options']['save_figures']=True
+    save(c,p);MIRMLDatasetPreparation.RunFromConfig(p)
+    raw=MIRDataset(c['output_options']['output_dir'])
+    qc=raw.root/'QC'
+    for name in ('class_distribution','section_split_overview','fold_distribution','pixel_supervision_distribution'):
+        for ext in ('png','pdf'): assert (qc/f'{name}.{ext}').stat().st_size>100
+    for s in c['sections']:
+        for ext in ('png','pdf'): assert (qc/'patch_label_examples'/f"{s['section_id']}.{ext}").stat().st_size>100
+    assert not list(qc.glob('*dedup*'))
+    switch_to_pre(c,tmp_path)
+    c['splitting']['reuse_dataset_dir']=str(raw.root)
+    c['output_options'].update(output_dir=str(tmp_path/'pre_frozen'),save_figures=False)
+    save(c,p);MIRMLDatasetPreparation.RunFromConfig(p)
+    pre=MIRDataset(c['output_options']['output_dir'])
+    with np.load(raw.root/'splits.npz') as a, np.load(pre.root/'splits.npz') as b:
+        for k in a.files: np.testing.assert_array_equal(a[k],b[k])
+    for sid in raw.index.section_id.unique():
+        np.testing.assert_array_equal(raw._mask(sid),pre._mask(sid))
+    a=raw.get_split(split='independent_test',target='pixel')
+    b=pre.get_split(split='independent_test',target='pixel')
+    assert len(a)==len(b)==12
+    np.testing.assert_array_equal(a.pixel_index,b.pixel_index)
+    for i in range(len(a)):
+        x,y=a[i];xp,yp=b[i]
+        np.testing.assert_array_equal(xp,x+10);assert y==yp
+
+
+def test_legacy_pixel_policy_requires_regeneration(tmp_path,monkeypatch):
+    c,p=config(tmp_path,3,pixel=True)
+    monkeypatch.setattr(wf,'read_positive_ids',lambda _:masks())
+    MIRMLDatasetPreparation.RunFromConfig(p)
+    raw=Path(c['output_options']['output_dir'])
+    metadata=wf.read_json(raw/'dataset_metadata.json')
+    metadata.pop('pixel_label_policy')
+    write_json(raw/'dataset_metadata.json',metadata)
+    # Simulate a valid legacy frozen output without the policy marker.
+    status=wf.read_json(raw/'run_status.json')
+    for rec in status['frozen_files']:
+        if rec['relative_path']=='dataset_metadata.json':
+            record=wf.fingerprint(raw/'dataset_metadata.json');record.pop('path')
+            rec.update(record)
+    write_json(raw/'run_status.json',status)
+    switch_to_pre(c,tmp_path);c['splitting']['reuse_dataset_dir']=str(raw)
+    c['output_options']['output_dir']=str(tmp_path/'pre_frozen');save(c,p)
+    with pytest.raises(ValueError,match='legacy pixel supervision'):
+        MIRMLDatasetPreparation.CheckInputs(p)

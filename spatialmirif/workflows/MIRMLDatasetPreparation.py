@@ -21,7 +21,7 @@ import pandas as pd
 from .config_io import load_config
 from ..ml_dataset.validation import (IDENTITY, load_representation, read_positive_ids, read_json,
                                     fingerprint, verify_fingerprint, sha256_file)
-from ..ml_dataset.pixel_labels import build_pixel_labels
+from ..ml_dataset.pixel_labels import build_pixel_labels, PIXEL_LABEL_POLICY
 from ..ml_dataset.splitting import make_splits
 
 SCHEMA_VERSION = 3
@@ -159,6 +159,8 @@ def _reuse_folds(c,index,axis):
         raise ValueError('Reuse requires identical ordered patch identities, grouping metadata, labels and spectral axis')
     if bool(old['pixel_supervision'])!=bool(c['supervision']['generate_pixel_labels']):
         raise ValueError('Reuse requires the same pixel supervision setting')
+    if c['supervision']['generate_pixel_labels'] and old.get('pixel_label_policy') != PIXEL_LABEL_POLICY:
+        raise ValueError('Reuse source has legacy pixel supervision; regenerate the first representation with all patch occurrences before reusing its splits')
     return {str(f):prev.loc[prev.cv_fold.eq(f),'section_id'].drop_duplicates().tolist() for f in range(1,old['n_splits']+1)}
 
 
@@ -198,8 +200,8 @@ def prepare(config_json,c, *, progress=None):
         if c['supervision']['generate_pixel_labels']:
             mask_path=paths['mir_positive_ids_nrrd']
             record(mask_path,'annotation_accepted',sid)
-            unique,counts=build_pixel_labels(reference,read_positive_ids(mask_path),shape[:2])
-            targets[sid]=(unique,counts)
+            mask,counts=build_pixel_labels(reference,read_positive_ids(mask_path),shape[:2])
+            targets[sid]=(mask,counts)
     # Input protection also covers all resolved files, including symlink targets.
     out=Path(c['output_options']['output_dir'])
     for p in cache:
@@ -228,18 +230,39 @@ def prepare(config_json,c, *, progress=None):
             if set(previous_splits.files)!=set(expected) or any(not np.array_equal(previous_splits[k],v) for k,v in expected.items()):
                 raise ValueError('Reused split indices differ from the frozen source dataset')
     if reuse and targets:
-        for sid,(unique,counts) in targets.items():
+        for sid,(mask,_) in targets.items():
             old=np.load(Path(reuse)/'pixel_labels'/f'{sid}.npy',allow_pickle=False)
-            if not np.array_equal(old,unique): raise ValueError(f'{sid}: frozen unique pixel labels changed; create a new dataset version')
-        # Also compare the pre-deduplication counts, without storing dense masks.
-        previous=pd.read_csv(Path(reuse)/'summary.csv',dtype={'section_id':str})
-        previous=previous.loc[previous.scope.eq('section')].set_index('section_id')
-        for sid,(_,counts) in targets.items():
-            for k in ('positive_pixels_before','negative_pixels_before','ignored_pixels_before'):
-                if previous.loc[sid,k]!=counts[k]: raise ValueError(f'{sid}: frozen pixel supervision counts changed')
+            if not np.array_equal(old,mask): raise ValueError(f'{sid}: frozen pixel labels changed; create a new dataset version')
     for r in cache.values(): verify_fingerprint(r)
     return dict(index=index,assignment=assignment,test=test,folds=folds,fold_summary=summary,targets=targets,
                 sources=sources,records=records,axis=axis,shape=shape,warnings=list(dict.fromkeys(warnings)),section_summary=pd.DataFrame(summaries))
+
+
+def _build_example_patch_figure_data(c, data):
+    """Yield one deterministic positive/negative example per section; no data changes."""
+    if not data['targets']:
+        return
+    axis = np.asarray(data['axis'])
+    band_idx = int(np.argmin(np.abs(axis - 1650.0)))
+    for source in data['sources']:
+        sid = source['section_id']
+        section = data['index'].loc[data['index'].section_id.eq(sid)]
+        targets = data['targets'][sid][0]
+        cube = np.load(source['cube_path'], mmap_mode='r', allow_pickle=False)
+        examples = dict(section_id=sid, representation=c['spectral_representation'],
+                        band_cm1=float(axis[band_idx]))
+        for label, name in ((1, 'positive'), (0, 'negative')):
+            candidates = section.loc[section.label.eq(label)]
+            if candidates.empty:
+                continue
+            # Prefer the first patch with supervised pixels; never change patch ordering.
+            row = next((r for r in candidates.itertuples() if np.any(targets[int(r.local_index)] == label)),
+                       next(candidates.itertuples()))
+            i = int(row.local_index)
+            examples[f'{name}_image'] = np.array(cube[i, :, :, band_idx], copy=True)
+            examples[f'{name}_labels'] = targets[i]
+            examples[f'{name}_patch_id'] = str(row.patch_id)
+        yield examples
 
 
 def _write_outputs(stage,c,data):
@@ -256,7 +279,7 @@ def _write_outputs(stage,c,data):
     targets=data['targets'];pixel_qc=None
     if targets:
         folder=stage/'pixel_labels';folder.mkdir()
-        for sid,(unique,_) in targets.items(): np.save(folder/f'{sid}.npy',unique)
+        for sid,(mask,_) in targets.items(): np.save(folder/f'{sid}.npy',mask)
         pixel_qc=pd.DataFrame([dict(section_id=sid,**counts) for sid,(_,counts) in targets.items()])
     ss=data['section_summary'].merge(assignment[['section_id','role','cv_fold']],on='section_id')
     def count_row(scope,name,ids,*,sid=None,slide=None,role=None,fold=None):
@@ -267,14 +290,16 @@ def _write_outputs(stage,c,data):
                  patches_after=p+n,positive_patches_after=p,negative_patches_after=n,patches_removed=0)
         if targets:
             counts=[targets[s][1] for s in sub.section_id.unique()]
-            for k in ('positive_pixels_before','negative_pixels_before','ignored_pixels_before'):
-                row[k]=sum(z[k] for z in counts)
+            # Count patch pixel occurrences, not distinct physical MIR coordinates.
             row.update(positive_pixels_after=sum(z['n_positive_pixels'] for z in counts),
                        negative_pixels_after=sum(z['n_negative_pixels'] for z in counts),
-                       ignored_pixels_after=sum(z['n_ignored_patch_pixels'] for z in counts),
-                       duplicate_supervision_ignored=sum(z['n_overlapping_supervised_candidates_dropped'] for z in counts))
-            row['supervised_pixels_before']=row['positive_pixels_before']+row['negative_pixels_before']
+                       ignored_pixels_after=sum(z['n_ignored_patch_pixels'] for z in counts))
+            for name in ('positive','negative','ignored'):
+                row[f'{name}_pixels_before']=row[f'{name}_pixels_after']
             row['supervised_pixels_after']=row['positive_pixels_after']+row['negative_pixels_after']
+            row['supervised_pixels_before']=row['supervised_pixels_after']
+            row['pixel_occurrences']=row['supervised_pixels_after']+row['ignored_pixels_after']
+            row['supervised_pixels_removed']=0
         return row
     rows=[count_row('dataset','all',np.arange(len(index)))]
     for r in ss.itertuples():
@@ -288,19 +313,22 @@ def _write_outputs(stage,c,data):
     pd.DataFrame(rows).to_csv(stage/'summary.csv',index=False)
     if c['output_options']['save_figures']:
         from ..ml_dataset.visualization import save_qc_figures
-        qc=stage/'QC';qc.mkdir();save_qc_figures(qc,ss,assignment,data['fold_summary'],pixel_qc)
+        qc = stage/'QC'
+        qc.mkdir()
+        examples = _build_example_patch_figure_data(c, data)
+        save_qc_figures(qc, ss, assignment, data['fold_summary'], pixel_qc, example_patches=examples)
     import sklearn
     _json(stage/'dataset_metadata.json',dict(schema_version=SCHEMA_VERSION,dataset_name=c['dataset_name'],
           n_sections=len(ss),n_patches=len(index),patch_shape=list(data['shape'][:2]),n_channels=data['shape'][-1],
           representation=c['spectral_representation'],spectral_axis_units='cm^-1',
           upstream_validation_repeated=False,representation_user_declared=True,
           pixel_supervision=bool(targets),pixel_labels={'-1':'ignore','0':'upstream-validated candidate-negative','1':'accepted IF plaque'},
-          ownership='positive patches first, original patch order, one owner per MIR coordinate per section',
+          pixel_label_policy=PIXEL_LABEL_POLICY if targets else None,
           group_by=c['splitting']['group_by'],n_splits=c['splitting']['n_splits'],independent_test_sections=c['splitting']['independent_test_sections'],
           split_method='reused' if c['splitting']['reuse_dataset_dir'] else 'fixed' if c['splitting']['fixed_validation_folds'] is not None else 'StratifiedGroupKFold',
           sklearn_version=sklearn.__version__,hash_inputs=c['output_options']['hash_inputs'],warnings=data['warnings'],
           spectra_copied=False,patches_removed=0,model_training=False,
-          operations=['structural_input_validation','frozen_grouped_splits']+(['unique_pixel_supervision'] if targets else []),
+          operations=['structural_input_validation','frozen_grouped_splits']+(['complete_patch_pixel_supervision'] if targets else []),
           spectra_modified=False,patch_order_preserved=True,sections=data['sources'],source_provenance=data['records'],configuration=c,
           summary=rows[0]))
     frozen=[]
@@ -333,7 +361,7 @@ def run_section(config_json, *, check_only=False):
         for r in data['records']: verify_fingerprint(r)
         status.update(status='success',finished_utc=_now(),n_sections=len(c['sections']),n_patches=len(data['index']),summary=summary,frozen_files=frozen)
         log(f"Patches before/after: {summary['patches_before']}/{summary['patches_after']}; removed: 0")
-        if 'supervised_pixels_before' in summary: log(f"Supervised pixels before/after deduplication: {summary['supervised_pixels_before']}/{summary['supervised_pixels_after']}")
+        if 'supervised_pixels_before' in summary: log(f"Supervised pixel occurrences before/after: {summary['supervised_pixels_before']}/{summary['supervised_pixels_after']}")
         log('Dataset validated; publishing frozen labels and splits')
         _json(stage/'run_status.json',status)
         if out.exists(): os.replace(out,backup)

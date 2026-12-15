@@ -9,8 +9,9 @@ class MIRDataset:
     """Load referenced section-level cubes without materializing a combined cube.
 
     ``get_split`` returns a sequence of (spectrum/patch, target) pairs. The
-    default target is the patch label. ``pixel_mask`` returns a unique-pixel
-    target mask; ``pixel`` returns a single unique supervised pixel spectrum.
+    default target is the patch label. ``pixel_mask`` returns a per-patch target mask; ``pixel`` returns each
+    supervised pixel occurrence, including overlapping coordinates in new datasets.
+    Legacy schema-v3 datasets retain their stored masks until regenerated.
     No training framework is required. Source files must be kept unchanged.
     """
     def __init__(self, dataset_dir, representation=None, *, verify_hashes=False):
