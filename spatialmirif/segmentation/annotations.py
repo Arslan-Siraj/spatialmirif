@@ -454,7 +454,9 @@ def edit_tissue_additions(image, automatic_tissue_mask, *, starting_mask=None,
 
 def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                             mode='freehand', title='Manual spatial exclusions',
-                            return_shapes=False):
+                            return_shapes=False, selectable_mask=None,
+                            boundary_mask=None, display_limits=None,
+                            edit_color=(0, 0, 255), undo_limit=None):
     """Interactive original S1_N3 spatial-exclusion editor (freehand/box/polygon).
 
     This editor deliberately has DIFFERENT controls from tissue additions:
@@ -464,7 +466,9 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
       wheel or +/- zoom, middle-drag or H+left-drag pan, 0 fit;
       U undo, R reset all (can undo), S SAVE, Q/Esc CANCEL.
 
-    The original fluorescence pixels are used for display only. This returns
+    When selectable_mask is provided, its exterior is locked and red.
+    Shapes crossing the border are clipped; reset/undo affect only editable pixels.
+    The original image pixels are used for display only. This returns
     an annotation mask; files are written only by get_or_draw_annotation AFTER
     the user explicitly presses S. Cancelling preserves all saved files.
     """
@@ -472,12 +476,18 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
         import cv2
     except ImportError as exc:
         raise ImportError('Install opencv-python with GUI support for exclusions') from exc
-    from .visualization import robust_display
 
     if mode not in ('freehand', 'box', 'polygon', 'pan'):
         raise ValueError("mode must be one of 'freehand', 'box', 'polygon', 'pan'")
     raw = as_2d(image)
-    display_8bit = np.rint(np.clip(robust_display(raw), 0, 1) * 255).astype(np.uint8)
+    if display_limits is None:
+        from .visualization import robust_display
+        display_8bit = np.rint(np.clip(robust_display(raw), 0, 1) * 255).astype(np.uint8)
+    else:
+        lo, hi = map(float, display_limits)
+        if not np.isfinite([lo,hi]).all() or hi <= lo:
+            raise ValueError('Invalid display limits')
+        display_8bit = np.rint(np.clip(np.nan_to_num((raw-lo)/(hi-lo),nan=0.,posinf=1.,neginf=0.),0,1)*255).astype(np.uint8)
     height, width = display_8bit.shape
     if starting_mask is None:
         drawn_mask = np.zeros(raw.shape, dtype=np.uint8)
@@ -485,6 +495,20 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
         if as_2d(starting_mask).shape != raw.shape:
             raise ValueError('Starting exclusion mask and IF image must match')
         drawn_mask = (as_2d(starting_mask) > 0).astype(np.uint8) * 255
+    selectable = np.ones(raw.shape,bool) if selectable_mask is None else as_2d(selectable_mask).astype(bool)
+    if selectable.shape != raw.shape:
+        raise ValueError('Selectable mask must match image shape')
+    drawn_mask[~selectable] = 0
+    selectable_u8 = selectable.astype(np.uint8)*255
+    boundary_u8 = None
+    if boundary_mask is not None:
+        from scipy import ndimage as ndi
+        boundary = as_2d(boundary_mask).astype(bool)
+        if boundary.shape != raw.shape:
+            raise ValueError('Boundary mask must match image shape')
+        boundary_u8 = (boundary & ~ndi.binary_erosion(boundary)).astype(np.uint8)*255
+    if undo_limit is not None and undo_limit < 1:
+        raise ValueError('undo_limit must be positive')
     import copy
     shapes = copy.deepcopy(starting_shapes or [])
     undo = []
@@ -530,12 +554,15 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
 
     def snapshot():
         undo.append((drawn_mask.copy(), copy.deepcopy(shapes)))
+        if undo_limit is not None and len(undo)>undo_limit:
+            undo.pop(0)
 
     def commit_polygon(shape_mode='polygon'):
         if len(state['points']) >= 3:
             snapshot()
             vertices = np.asarray(state['points'], dtype=np.int32)
             cv2.fillPoly(drawn_mask, [vertices], 255)
+            drawn_mask[~selectable] = 0
             shapes.append({'mode': shape_mode,
                            'points_xy': [list(map(int, p)) for p in state['points']]})
         state['points'].clear()
@@ -576,6 +603,9 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
             return
 
         state['cursor'] = original_xy(x, y)
+        sx, sy = state['cursor']
+        if event == cv2.EVENT_LBUTTONDOWN and not selectable[sy,sx] and not state['points']:
+            return
         if state['mode'] == 'polygon':
             if event == cv2.EVENT_LBUTTONDOWN:
                 state['points'].append(state['cursor'])
@@ -597,6 +627,7 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                 if abs(x1-x0) >= 1 and abs(y1-y0) >= 1:
                     snapshot()
                     cv2.rectangle(drawn_mask, (x0, y0), (x1, y1), 255, -1)
+                    drawn_mask[~selectable] = 0
                     shapes.append({'mode':'box','points_xy':[[x0,y0],[x1,y1]]})
             elif state['mode'] == 'freehand':
                 state['points'].append(state['cursor'])
@@ -626,9 +657,18 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
             shown_mask = cv2.warpAffine(drawn_mask, matrix, (win_w, win_h),
                                         flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
             preview = cv2.cvtColor(grayscale, cv2.COLOR_GRAY2BGR)
+            locked_view = np.zeros(grayscale.shape,bool)
+            if selectable_mask is not None:
+                locked_view = cv2.warpAffine(selectable_u8,matrix,(win_w,win_h),flags=cv2.INTER_NEAREST)==0
+                preview[locked_view] = (preview[locked_view].astype(np.float32)*.45 + np.asarray([0,0,180],np.float32)*.55).astype(np.uint8)
+            if boundary_u8 is not None:
+                boundary_view = cv2.warpAffine(boundary_u8,matrix,(win_w,win_h),flags=cv2.INTER_NEAREST)
+                preview[boundary_view>0] = (0,220,0)
             highlighted = preview.copy()
-            highlighted[shown_mask > 0] = (0, 0, 255)
-            preview = cv2.addWeighted(preview, .65, highlighted, .35, 0)
+            highlighted[shown_mask > 0] = edit_color
+            alpha = .5 if selectable_mask is not None else .35
+            preview = cv2.addWeighted(preview, 1-alpha, highlighted, alpha, 0)
+            fixed_pixels = preview[locked_view].copy()
             if state['points']:
                 pts = screen_poly(state['points'])
                 if len(pts) >= 2:
@@ -639,10 +679,14 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                 elif state['mode'] == 'box' and state['drawing'] and state['cursor']:
                     cv2.rectangle(preview, tuple(screen_poly([state['start']])[0]),
                                   tuple(screen_poly([state['cursor']])[0]), (0,255,255), 2)
-            cv2.putText(preview, f"Mode: {state['mode'].upper()} | Zoom: {scale/fit:.1f}x | Red=excluded",
+            preview[locked_view] = fixed_pixels
+            legend = 'Dark red=locked; bright red=manual' if selectable_mask is not None else ('Yellow=added' if edit_color==(0,255,255) else 'Red=excluded')
+            cv2.putText(preview, f"Mode: {state['mode'].upper()} | Zoom: {scale/fit:.1f}x | {legend}",
                         (12, 26), cv2.FONT_HERSHEY_SIMPLEX, .6, (0,240,255), 2)
             cv2.imshow(window, preview)
             key = cv2.waitKey(20) & 0xFF
+            if selectable_mask is not None and cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+                break
             if key in (ord('f'),ord('b'),ord('p'),ord('h')):
                 state['mode'] = {ord('f'):'freehand',ord('b'):'box',
                                  ord('p'):'polygon',ord('h'):'pan'}[key]
@@ -663,6 +707,7 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                 elif undo:
                     old_mask, old_shapes = undo.pop()
                     drawn_mask[:] = old_mask
+                    drawn_mask[~selectable] = 0
                     shapes[:] = old_shapes
             elif key == ord('r'):
                 snapshot()
@@ -681,7 +726,7 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
         cv2.destroyWindow(window)
     if not saved:
         raise RuntimeError('Manual exclusion editing cancelled; no output files changed')
-    result = drawn_mask > 0
+    result = (drawn_mask > 0) & selectable
     return (result, shapes) if return_shapes else result
 
 

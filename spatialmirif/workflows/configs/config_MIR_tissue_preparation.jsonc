@@ -1,0 +1,32 @@
+// W1: MIR-only tissue image preparation. Paths are relative to this config.
+// Public template: replace example paths locally. Output directory must not exist.
+{
+  "$schema_version": 1,
+  "sample_name": "example",
+  "paths": {
+    "mir_reference_nrrd": "./example/MIR_1650.nrrd",
+    "output_dir": "./example/MIR1650_tissue_detection",
+    "manual_additions_nrrd": null,
+    "manual_exclusions_nrrd": null
+  },
+  "parameters": {
+    "tissue_method": "otsu",
+    "tissue_polarity": "high",
+    "normalization_percentiles": [1.0, 99.5],
+    "smooth_sigma_um": 8.0,
+    "manual_normalized_threshold": 0.15,
+    "min_component_area_um2": 10000.0,
+    "closing_radius_um": 20.0,
+    "max_hole_area_um2": 10000.0,
+    "keep_largest_tissue_component": false,
+    "border_exclusion_um": 30.0
+  },
+  "options": {
+    "manual_mode": "opencv", // opencv, load, none
+    "manual_additions": false,
+    "manual_exclusions": true,
+    "save_intermediate_files": false,
+    "show_figures": false,
+    "dpi": 300
+  }
+}
