@@ -1,5 +1,5 @@
 """MIR-only deployment workflows (tissue preparation, prediction and analysis)."""
-__all__ = ["MIRTissuePreparation", "MIRWholeTissuePrediction", "MIRPlaqueTileAnalysis"]
+__all__ = ["MIRTissuePreparation", "MIRWholeTissuePrediction", "MIRPlaqueTileAnalysis", "MIRLMDExtractionMask"]
 
 def __getattr__(name):
     if name == "MIRTissuePreparation":
@@ -11,4 +11,7 @@ def __getattr__(name):
     if name == "MIRPlaqueTileAnalysis":
         from .MIRPlaqueTileAnalysis import MIRPlaqueTileAnalysis
         return MIRPlaqueTileAnalysis
+    if name == "MIRLMDExtractionMask":
+        from .MIRLMDExtractionMask import MIRLMDExtractionMask
+        return MIRLMDExtractionMask
     raise AttributeError(name)

@@ -9,7 +9,7 @@ this workflow family. Existing IF-based workflows remain available separately.
 | W1 | MIR tissue preparation | Implemented |
 | W2 | Whole-tissue pretrained model inference and reusable probability reconstruction | Implemented |
 | W3 | Whole-section and tile-level predicted plaque spectral analysis | Implemented |
-| W4 | LMD extraction mask preparation | Planned |
+| W4 | LMD extraction mask generation | Implemented |
 
 ## W1 — MIR tissue preparation
 
@@ -246,4 +246,87 @@ all reports have completed. W3 results are descriptive predictions, not
 biological plaque validation; do not sum tile object counts as unique plaques.
 
 To change Hann alpha or reconstruction method not already saved, return to W2
-reconstruction only. LMD extraction will be W4.
+reconstruction only. LMD extraction is W4.
+
+## W4 — MIR LMD extraction mask generation
+
+W4 reads the explicit W1 and W2 files directly. The W1 tissue mask and metadata,
+W2 manifest/status, reconstruction settings/status, saved unthresholded Hann
+probability NRRD, ratio display NRRD, native reference, measured eligible and
+context masks, spectral wavenumbers and AsLS+SG cache are required. No IF,
+W3 outputs, raw Zarr, model, patch probabilities, GPU or repeated training or
+preprocessing are needed. The memory-mapped cache and targeted SG derivative
+calculation limit memory use. Expected Hann alpha/floor are validated against
+W2; changing them requires reconstructing the archived patch probabilities in
+W2, not another inference run. The ratio uses W2's contrast and raw-offset
+formula. W2 does not checksum its reconstructed NRRDs in the reconstruction
+settings; choose matching files from one run. W4 records their checksums.
+
+Copy [the W4 configuration template](../configs/config_MIR_LMD_extraction_mask.jsonc)
+and supply the individual paths. Relative paths resolve from the config file.
+
+    python -m spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask --config-json config_W4.jsonc --check-inputs
+
+    python -m spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask --config-json config_W4.jsonc
+
+Python API:
+
+    from spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask import MIRLMDExtractionMask
+    result = MIRLMDExtractionMask.RunFromConfig("config_W4.jsonc")
+    print(result["final_lmd_mask"])
+
+### LMD settings and processing
+
+The default recipe matches the approved W4 notebook:
+
+1. Hann P ≥ 0.80, with expected alpha 0.5 and floor 0.001.
+2. Connected-component equivalent radius ≥ 5 µm (area ≥ π × 5² µm²).
+3. Physical dilation 15 µm, followed by hole filling.
+4. Physical erosion 10 µm.
+5. Final connected area ≥ 300 µm² (equivalent radius ≥ 9.77 µm).
+
+Default foreground connectivity is four-connected, with complementary
+eight-connected hole background, matching the original LMD reference notebook.
+W3 used eight-connected objects, so counts/masks need not be identical.
+Each stage is intersected with W2 valid measured tissue inside W1. Dilation may
+merge neighboring plaques; final extraction regions need not represent
+individual biological plaques. Physical distances account for image spacing.
+No shape-based rejection or instrument-specific laser cut geometry is applied.
+
+The normalized negative second derivative follows the reference W4 method:
+negative mean SG derivative at nearest measured bands 1626, 1630, 1634 cm⁻¹,
+using derivative window 9 and polynomial order 3, divided by integrated
+AsLS+SG absorbance using the nearest measured endpoints to 1600 and 1700 cm⁻¹.
+Signed nonzero area is the W4 reference convention; set
+positive_amide_area_only to true to reject negative integrated absorbance.
+This differs from W3 (window 11, positive area, interpolated integration
+endpoints). Actual measured bands, integration limits and denominator policy
+are recorded in settings. Red and blue show positive and negative derivative
+values respectively, not validated biological identities.
+
+### Lean outputs
+
+A new timestamped folder contains:
+
+- Filtered plaque mask and final LMD mask, native binary NRRDs.
+- Normalized negative-second-derivative NRRD.
+- Four individual cyan-overlay PDFs: filtered and final on W2 ratio and on
+  normalized derivative backgrounds. Radius and equivalent area criteria,
+  geometric material area, object count and eligible tissue percentage appear
+  on each figure. Identical contrast is used for the two masks on each background.
+- Combined six-stage black-mask PDF.
+- One settings.json containing completion status, stage statistics, actual
+  settings, input/output SHA-256 checksums (cache hash when recorded by W2)
+  and source paths.
+
+The W2 ratio NRRD is not duplicated unless copy_ratio_nrrd is true. Set
+save_png to true for additional PNG figures and save_stage_masks to true
+for intermediate binary masks. Neither is required by default. Display
+rotation never changes native NRRD geometry. The workflow re-reads written
+NRRDs and checks shape, spacing, origin, direction and pixel values.
+
+No actual LMD instrument or laser is controlled. An empty final mask is
+reported explicitly (final_mask_nonempty=false); success means computation
+completed, not instrument suitability. Material area is geometric only,
+not protein yield or mass. Inspect morphology, registration, native geometry,
+and instrument-compatible import/calibration before physical extraction.

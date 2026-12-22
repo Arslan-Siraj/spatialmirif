@@ -1,0 +1,55 @@
+// W4: explicit W1/W2 input files; no W3 outputs needed.
+{
+  "$schema_version": 1,
+  "sample_name": "example",
+  "paths": {
+    "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    "probability_nrrd": "./example/W2/reconstruction/hann_probability.nrrd",
+    "ratio_display_nrrd": "./example/W2/reconstruction/MIR_ratio_display.nrrd",
+    "reconstruction_settings_json": "./example/W2/reconstruction/reconstruction_settings.json",
+    "reconstruction_status_json": "./example/W2/reconstruction/reconstruction_status.json",
+    "prediction_manifest_json": "./example/W2/archive/patch_archive_manifest.json",
+    "prediction_status_json": "./example/W2/archive/run_status.json",
+    "native_reference_nrrd": "./example/W2/archive/native_reference.nrrd",
+    "eligible_mask_npy": "./example/W2/archive/eligible_tissue_mask_on_MIR.npy",
+    "context_valid_npy": "./example/W2/archive/context_valid.npy",
+    "wavenumbers_npy": "./example/W2/archive/wavenumbers_cm1.npy",
+    "preprocessed_cache_npy": "./example/W2/archive/_preprocessed_context_cache.npy",
+    "output_root": "./example/W4"
+  },
+  "extraction": {
+    "method": "hann",
+    "expected_hann_alpha": 0.5,
+    "expected_hann_floor": 0.001,
+    "threshold": 0.8,
+    "initial_radius_um": 5.0,
+    "dilation_um": 15.0,
+    "erosion_um": 10.0,
+    "final_area_um2": 300.0,
+    "foreground_connectivity": 4,
+    "deriv_window": 9,
+    "deriv_polyorder": 3,
+    "neg2_bands_cm1": [
+      1626.0,
+      1630.0,
+      1634.0
+    ],
+    "amide_i_limits": [
+      1600.0,
+      1700.0
+    ],
+    "min_abs_amide_area": 1e-12,
+    "positive_amide_area_only": false,
+    "deriv_display_percentile": 99.0,
+    "deriv_block_rows": 32,
+    "rotation_k": 3,
+    "dpi": 300,
+    "contour_linewidth": 0.4,
+    "save_pdf": true,
+    "save_png": false,
+    "copy_ratio_nrrd": false,
+    "save_stage_masks": false,
+    "show_figures": false
+  }
+}
