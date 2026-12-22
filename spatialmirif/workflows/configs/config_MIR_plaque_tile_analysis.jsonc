@@ -1,0 +1,63 @@
+// W3 uses individual W1/W2 files; relative paths resolve from this file.
+{
+  "$schema_version": 1,
+  "sample_name": "example",
+  "paths": {
+    "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    "probability_nrrd": "./example/W2/reconstruction/hann_probability.nrrd",
+    "ratio_display_nrrd": "./example/W2/reconstruction/MIR_ratio_display.nrrd",
+    "reconstruction_settings_json": "./example/W2/reconstruction/reconstruction_settings.json",
+    "reconstruction_status_json": "./example/W2/reconstruction/reconstruction_status.json",
+    "prediction_manifest_json": "./example/W2/archive/patch_archive_manifest.json",
+    "prediction_status_json": "./example/W2/archive/run_status.json",
+    "native_reference_nrrd": "./example/W2/archive/native_reference.nrrd",
+    "eligible_mask_npy": "./example/W2/archive/eligible_tissue_mask_on_MIR.npy",
+    "context_valid_npy": "./example/W2/archive/context_valid.npy",
+    "wavenumbers_npy": "./example/W2/archive/wavenumbers_cm1.npy",
+    "preprocessed_cache_npy": "./example/W2/archive/_preprocessed_context_cache.npy",
+    "output_root": "./example/W3"
+  },
+  "analysis": {
+    "method": "hann",
+    "threshold": 0.8,
+    "tile_size": 160,
+    "min_tissue_fraction": 0.05,
+    "tile_selection": "random",
+    "tiles_to_run": [
+      9,
+      18
+    ],
+    "random_per_region": 1,
+    "random_require_plaques": true,
+    "random_seed": 42,
+    "objects_per_page": 8,
+    "save_pdf": true,
+    "save_png": false,
+    "save_auxiliary_files": false,
+    "save_tile_spectra": true,
+    "dpi": 300,
+    "background_score_max": 0.15,
+    "background_radius": 3,
+    "background_count": 10,
+    "background_min_distance": 5,
+    "background_center_separation": 11,
+    "deriv_window": 11,
+    "deriv_polyorder": 3,
+    "neg2_bands_cm1": [
+      1626.0,
+      1630.0,
+      1634.0
+    ],
+    "neg2_amide_i": [
+      1600.0,
+      1700.0
+    ],
+    "neg2_block_rows": 32,
+    "neg2_display_percentile": 99.0,
+    "neg2_vlim": null,
+    "neg2_min_amide_area": 1e-12,
+    "min_plaque_radius_um": 5.0,
+    "show_figures": false
+  }
+}
