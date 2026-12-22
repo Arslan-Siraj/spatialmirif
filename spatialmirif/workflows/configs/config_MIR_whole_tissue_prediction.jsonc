@@ -1,0 +1,60 @@
+// W2: all paths are explicit; relative paths resolve from this configuration.
+// Use the original TRAINING W5 preprocessing_parameters.json, not a new inference recipe.
+// Only trust your own model definition and checkpoint files.
+{
+  "$schema_version": 1,
+  "sample_name": "example",
+  "paths": {
+    "mir_zarr": "./example/2.zarr",
+    "mir_info": "./example/INFO.txt",
+    "mir_reference_nrrd": "./example/MIR_1650.nrrd",
+    "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    "model_definition_py": "./trained_model/model_definition.py",
+    "model_wavenumbers_npy": "./trained_model/frozen_dataset/wavenumbers_cm1.npy",
+    "preprocessing_metadata_json": "./training_W5/preprocessing_parameters.json",
+    "checkpoints": [
+      "./trained_model/cv/fold_01/best_model.pt",
+      "./trained_model/cv/fold_02/best_model.pt",
+      "./trained_model/cv/fold_03/best_model.pt",
+      "./trained_model/cv/fold_04/best_model.pt",
+      "./trained_model/cv/fold_05/best_model.pt"
+    ],
+    "output_root": "./example/MIRPredictions"
+  },
+  "inference": {
+    "model_class": "CapsuleAttentionUNet",
+    "trusted_model_files": false, // set true only after verifying your own training artifacts
+    "patch_size": 16,
+    "channels": 213,
+    "expected_pixel_size_um": 4.338395,
+    "stride": 8,
+    "device": "cuda:0",
+    "batch_size": 64,
+    "row_block": 64,
+    "preprocess_batch": 256,
+    "cpu_workers": 8,
+    "preprocess_group": 8192,
+    "max_read_pixels": 32768,
+    "keep_preprocessed_cache": true,
+    "exclude_all_zero_spectra": true,
+    "allow_reference_reencoding": false,
+    "parity_check": true,
+    "check_octavvs_parity": true
+  },
+  "reconstruction": {
+    "methods": ["mean", "hann", "max"],
+    "threshold": 0.80,
+    "hann_alpha": 0.5,
+    "hann_floor": 0.001,
+    "max_order": "ensemble_then_spatial",
+    "min_plaque_radius_um": 5.0,
+    "ratio_limits": [0.734044, 0.934044],
+    "ratio_gamma": 0.75,
+    "ratio_domain": "full_measured",
+    "contour_linewidth": 0.35,
+    "dpi": 300,
+    "show_figures": false,
+    "verify_archive": true
+  }
+}
