@@ -1,34 +1,64 @@
-// See README for file origins. Relative paths resolve from this file.
-// New: supply original data/model files; reuse: supply archive paths or files_json.
+// MIRIFValidation / MIRIFPlaqueCorrespondence — documented configuration
+// All paths are individual files except MIR Zarr and the output root.
+// JSONC: // comments are supported; trailing commas are not supported.
+// No settings have been changed from the supplied configuration.
+
 {
+  // Configuration schema version. Keep 1 for the current workflow.
   "$schema_version": 1,
+  // Section identifier used in result folders, figures and archive validation.
   "sample_name": "S3_N3",
-  // new: run inference; reuse: load verified saved probabilities and spectra.
+  // new = run spectral preprocessing and model inference; reuse = reconstruct and report from a
+  // completed IF-guided archive. Reuse does not read raw Zarr or model checkpoints.
   "prediction_mode": "new",
-  // Original acquisition, IF-derived reference files and trusted training artifacts.
+  // INPUT FILES — relative paths are resolved relative to this JSONC file. Use the actual IF
+  // image and labels from the same completed MIRIFDatasetPreparation run.
   "paths": {
+    // Original MIR hyperspectral Zarr directory. Required only in new mode; the reader loads
+    // the needed spectra lazily.
     "mir_zarr": "/REPLACE/mir_zarr.zarr",
+    // Original acquisition INFO text file associated with the Zarr, including the spectral axis
+    // and acquisition metadata. Required only in new mode.
     "mir_info": "/REPLACE/mir_info.txt",
+    // Aligned MIR 1650 cm⁻¹ reference image defining native shape, origin, spacing and
+    // direction. Required in both modes.
     "mir_reference_nrrd": "/REPLACE/mir_reference_nrrd.nrrd",
-    // Native IF image actually used in dataset W2/W3, before resampling.
+    // Native-grid IF intensity image actually used in dataset W2/W3
+    // (configuration_effective.json: paths.if_image / paths.if_reference_nrrd). May be original
+    // or refined. Not an IF plaque mask.
     "if_display_nrrd": "/REPLACE/if_display_nrrd.nrrd",
-    // W2 accepted original IDs, optional but recommended for exact contours.
+    // Optional W2 FINAL_positive_plaques/<sample>_IF_positive_plaques_original_IDs.nrrd.
+    // Integer plaque IDs on native IF grid; recommended for exact contours. null = back-project
+    // MIR IDs.
     "if_native_ids_nrrd": null,
-    // W2 native analysis tissue; optional but recommended for exact tile grid.
+    // Optional W2 15_negative_protection/analysis_tissue.nrrd. Native IF analysis tissue after
+    // exclusions; recommended for exact tile grid. null = back-project MIR tissue.
     "if_native_tissue_nrrd": null,
-    // W3 accepted original IF IDs projected onto MIR.
+    // W3 11_annotations/MIR_positive_plaque_original_IDs.nrrd. Integer accepted IF plaque IDs
+    // projected to native MIR grid. Used as reference, never as model input.
     "if_mir_ids_nrrd": "/REPLACE/if_mir_ids_nrrd.nrrd",
-    // W3 eligible tissue before candidate protection, after manual exclusions.
+    // W3 04_tissue_projection/MIR_eligible_tissue_before_candidate_protection.nrrd. IF-derived
+    // tissue after spatial exclusions, before candidate protection. No extra border erosion is
+    // performed.
     "if_mir_tissue_nrrd": "/REPLACE/if_mir_tissue_nrrd.nrrd",
-    // W3 measured spectral pixels; intersected with projected tissue.
+    // W3 12_spectral_QC/MIR_spectrum_measured_pixels.nrrd. Binary measured spectral pixels;
+    // intersected with projected tissue and reader validity to define the inference domain.
     "measured_mask_nrrd": "/REPLACE/measured_mask_nrrd.nrrd",
-    // Optional: exclude uncertain regions from background reference selection only.
+    // Optional W3 11_annotations/MIR_all_protected_regions.nrrd. Excludes uncertain locations
+    // from background reference selection only; does not exclude them from inference. null = no
+    // additional protection mask.
     "protected_regions_nrrd": null,
+    // Python file implementing the trained network architecture. Required only for new
+    // inference. Must match checkpoints.
     "model_definition_py": "/REPLACE/model_definition_py.py",
+    // Original training spectral axis (cm⁻¹) as a NumPy array. Required only for new inference.
+    // Must match input bands and ordering.
     "model_wavenumbers_npy": "/REPLACE/model_wavenumbers_npy.npy",
-    // Original training baseline and smoothing recipe; not validation data parameters.
+    // Original training baseline and smoothing recipe; use the training AsLS + Savitzky–Golay
+    // parameters, not settings newly chosen on this validation section.
     "preprocessing_metadata_json": "/REPLACE/preprocessing_metadata_json.json",
-    // Individual fold checkpoints. All selected models receive equal ensemble weight.
+    // Individual trusted fold checkpoint files. All supplied folds have equal ensemble weight.
+    // Required in new mode; keep the trained ensemble fixed for comparison.
     "checkpoints": [
       "/REPLACE/fold_01/best_model.pt",
       "/REPLACE/fold_02/best_model.pt",
@@ -36,100 +66,235 @@
       "/REPLACE/fold_04/best_model.pt",
       "/REPLACE/fold_05/best_model.pt"
     ],
+    // Parent directory for new timestamped, settings-tagged validation results. Existing runs
+    // are not overwritten.
     "output_root": "/REPLACE/MIRIFValidation"
   },
-  // In reuse mode supply one saved files_json, or each archive path individually.
+  // ARCHIVE REUSE — required only in reuse mode. Supply files_json, or each of the ten archive
+  // paths individually. Explicit individual paths override the file list. Keep the original
+  // archive intact.
   "reuse": {
+    // Path to reuse_individual_files.json produced by a previous IF-guided notebook/workflow
+    // run. null = specify each archive path below.
     "files_json": null,
+    // patch_archive_manifest.json: archive dimensions, stride, model, IF input provenance and
+    // file checksums.
     "manifest_json": null,
+    // run_status.json: must report success and the matching manifest checksum.
     "status_json": null,
+    // native_reference.nrrd: original native MIR geometry stored with predictions.
     "native_reference_nrrd": null,
+    // eligible_tissue_mask_on_MIR.npy: actual binary domain of valid measured tissue predicted
+    // by the model.
     "eligibility_npy": null,
+    // context_valid.npy: binary mask of measured and preprocessed context spectra, including
+    // patch context around eligible tissue.
     "context_valid_npy": null,
+    // patch_probabilities.npy: unthresholded float32 probabilities with axes (fold, tile,
+    // patch_y, patch_x). Enables different reconstruction methods without inference.
     "patch_probabilities_npy": null,
+    // tile_coords_yx.npy: native MIR pixel (y,x) starts for every archived overlapping
+    // prediction patch.
     "patch_coordinates_npy": null,
+    // wavenumbers_cm1.npy: spectral axis in inverse centimetres for cached corrected spectra.
     "wavenumbers_npy": null,
+    // _preprocessed_context_cache.npy: disk-backed AsLS + SG spectra on the native MIR grid
+    // (y,x,channel); enables spectral analysis without repeating preprocessing.
     "preprocessed_cache_npy": null,
+    // MIR_ratio_full_section_raw_offset.nrrd: saved full measured-field raw-offset MIR ratio
+    // image used for consistent overlay contrast.
     "ratio_nrrd": null
   },
-  // Lazy Zarr read plan and CPU preprocessing workers; device auto selects available CUDA or CPU.
+  // INFERENCE — used in new mode; model class, patch size, stride and channels must also match
+  // the archive in reuse mode.
   "inference": {
+    // Class name in model_definition_py; must match the saved architecture and fold
+    // checkpoints.
     "model_class": "CapsuleAttentionUNet",
-    // Set true only for your own validated executable architecture and checkpoints.
+    // false = refuse new model execution. Set true only after verifying your own architecture
+    // and checkpoints, since loading them can execute code. Not needed for reuse.
     "trusted_model_files": false,
+    // auto selects cuda:0 when CUDA is available and otherwise CPU. cpu forces CPU; cuda or
+    // cuda:N requests a GPU. Unavailable CUDA falls back to CPU. No GPU is needed for reuse.
     "device": "auto",
+    // Side length of model input patches in native MIR pixels. 16 means 16 × 16. Must match
+    // trained model.
     "patch_size": 16,
+    // Number of spectral channels supplied per MIR pixel, matching the original training
+    // wavenumber array.
     "channels": 213,
+    // Expected native MIR pixel spacing in µm; checked against physical NRRD geometry.
+    // Determines plaque area and radius.
     "expected_pixel_size_um": 4.338395,
+    // Distance between consecutive prediction patch starts, in native MIR pixels. 8 with 16 ×
+    // 16 patches gives 50% overlap per axis and generally four patch contributions per interior
+    // pixel.
     "stride": 8,
+    // Number of model patches processed per inference batch. Reduce if CPU/GPU memory is
+    // insufficient.
     "batch_size": 64,
+    // Number of parallel CPU workers requested for AsLS + SG preprocessing. More workers may
+    // accelerate preprocessing but increase memory/CPU use; bounded by available cores.
     "cpu_workers": 8,
+    // Maximum number of native MIR rows in a planned lazy spectral read rectangle. Used
+    // together with max_read_pixels.
     "row_block": 64,
+    // Number of spectra grouped into one preprocessing worker task. Controls task granularity
+    // and worker memory.
     "preprocess_batch": 256,
+    // Maximum number of pending valid spectra collected before dispatch to preprocessing
+    // workers. Larger groups may improve throughput at greater memory cost.
     "preprocess_group": 8192,
+    // Maximum spatial pixels (including context and unused pixels in the rectangle) per
+    // materialized spectral read rectangle. Bounds lazy read memory independently of batch
+    // size.
     "max_read_pixels": 32768,
+    // Check a sample of parallel spectral preprocessing results against serial processing
+    // before continuing; recommended for reproducibility.
     "parity_check": true,
+    // When parity_check is enabled, additionally compare against Octavvs AsLS + SciPy SG if
+    // Octavvs is available. The shared SpatialMIRIF kernel remains the inference backend.
     "check_octavvs_parity": true
   },
-  // One method per run. Hann uses the floored outer Hann window raised to alpha.
+  // RECONSTRUCTION — select one method; changes can be tested using the same archived
+  // probabilities in reuse mode.
   "reconstruction": {
+    // mean = equal weighting of overlapping patches; hann = spatial weighting favouring patch
+    // centres; max = select maximum using max_order. Five folds receive equal weight.
     "method": "hann",
-    // Only affects Max. Ensemble then spatial is more conservative.
+    // Only used for max. ensemble_then_spatial = average folds per patch then spatial maximum
+    // (more conservative). spatial_then_ensemble = maximum across patches per fold then average
+    // folds. Ignored for mean/hann.
     "max_order": "ensemble_then_spatial",
+    // Exponent applied to the floored 2D Hann window. 0 gives equal weights, 0.5 softens the
+    // weighting, 1 uses the ordinary floored Hann window. Only relevant for hann.
     "hann_alpha": 0.5,
+    // Minimum value applied to the 2D Hann window before raising it to hann_alpha; positive
+    // floor prevents zero weights at patch borders. Valid range (0,1].
     "hann_floor": 0.001,
+    // Minimum reconstructed plaque probability (inclusive). 0.70 retains pixels with P ≥ 0.70
+    // before connected-component filtering. Range (0,1).
     "threshold": 0.7,
+    // Minimum whole-object equivalent radius in µm, computed as sqrt(area/π). Smaller
+    // components are excluded from retained plaques but available for small-plaque reports.
     "min_plaque_radius_um": 5.0,
-    // Connected components on native MIR: 4 or 8 neighbors.
+    // Connected-component definition on native MIR grid: 4 = edge-neighbours; 8 = edge and
+    // diagonal neighbours. Affects object merging, radius and matching.
     "connectivity": 4,
-    // Verify all archive checksums; recommended for reproducibility.
+    // true = verify individual archive SHA-256 checksums before reconstruction (recommended).
+    // false skips those file-content checks but still checks manifest/status consistency and
+    // source-domain hashes.
     "verify_archive": true
   },
-  // Global matching and background sampling settings; distances in native MIR pixels.
+  // SCIENTIFIC ANALYSIS — strict one-to-one matching, background-reference region sampling and
+  // derivative image settings.
   "analysis": {
+    // Minimum fraction (0–1) of one completely covered IF reference plaque overlapped by one
+    // complete retained MIR component to qualify for strict matching. 0.50 = at least 50%.
     "min_reference_recovery": 0.5,
+    // Minimum intersection over union (intersection area divided by union area, 0–1) required
+    // for a strict matched pair. One-to-one assignment maximizes pair count then total IoU.
     "min_match_iou": 0.1,
-    // Expected native IF spacing; null disables this specific spacing check.
+    // Expected native IF pixel spacing in µm. null disables this spacing expectation only;
+    // image geometry and registration compatibility are still checked.
     "if_pixel_size_um": 4.863,
+    // Maximum reconstructed probability allowed in sampled background reference regions
+    // (inclusive). Regions also avoid IF annotations, predictions and optional protection
+    // masks. Not confirmed negatives.
     "background_score_max": 0.15,
+    // Radius in native MIR pixels of each circular background-reference region. 3 px is about
+    // 13 µm with 4.338395 µm spacing.
     "background_radius_px": 3,
+    // Maximum number of background-reference regions per tile. The same sampled regions are
+    // reused across that tile's figure types; fewer may be available.
     "background_count": 10,
+    // Minimum distance in native MIR pixels from annotated/predicted or protected locations for
+    // candidate background pixels, before selecting whole circular regions.
     "background_min_distance_px": 5,
+    // Minimum Euclidean distance in native MIR pixels between background-reference region
+    // centres within the same tile.
     "background_center_separation_px": 11,
+    // Odd Savitzky–Golay window length in spectral channels for second-derivative calculation
+    // of the cached corrected spectra; must not exceed channel count.
     "derivative_window": 11,
+    // Savitzky–Golay polynomial order for the second derivative. Must be at least 2 and less
+    // than derivative_window.
     "derivative_polyorder": 3,
+    // Number of native MIR rows processed at a time for the normalized
+    // negative-second-derivative image. Controls temporary memory, not the spectral result.
     "neg2_block_rows": 32,
+    // Global percentile (0–100) of absolute normalized derivative values used for symmetric
+    // negative/positive colour limits when neg2_vlim is null. Display only.
     "neg2_display_percentile": 99.0,
+    // Optional fixed positive absolute derivative colour limit; display range is
+    // [-value,+value]. null chooses the global percentile above. Set a common value for
+    // cross-section comparisons.
     "neg2_vlim": null,
+    // Minimum positive integrated AsLS+SG Amide I absorbance area from 1600–1700 cm⁻¹, in
+    // absorbance × cm⁻¹. Smaller or nonfinite denominators are excluded from the normalized
+    // derivative to avoid unstable division.
     "neg2_min_amide_area": 1e-12
   },
-  // Tile selection and output format do not alter whole-section inference.
+  // REPORTING — affects output/visualization only, not the whole-section prediction or global
+  // plaque matching.
   "reports": {
-    // all, random (up to 3 left/center/right), or ids with explicit tile_ids.
+    // all = all retained tissue tiles; random = up to three eligible tiles, one per available
+    // left/centre/right third; ids = only specified tile_ids. Original tile numbers are
+    // preserved.
     "tile_selection": "all",
+    // Square tile side length in native IF-display pixels (not model patch size or MIR pixels).
+    // With 4.863 µm IF spacing, 160 pixels span approximately 778 µm.
     "tile_size": 160,
+    // Minimum fraction (0–1) of native IF tile pixels occupied by the analysis tissue to
+    // include the tile in the overview and selection.
     "min_tissue_fraction": 0.05,
+    // Positive tile numbers to report when tile_selection is ids, e.g. [9,19,21]. Ignored for
+    // all/random. Tile numbers come from tile_coordinates.csv and the overview.
     "tile_ids": [],
+    // Fixed pseudorandom seed for reproducible random tile selection and background-reference
+    // sampling. Change to sample different locations.
     "random_seed": 42,
+    // Maximum individual predicted plaque spectra shown per PDF/PNG object-report page (1–10).
+    // Additional objects produce additional pages in the same tile.
     "objects_per_page": 8,
-    // pdf: multipage reports per tile; png: one image per page; both: both.
+    // pdf = up to three multipage reports PER TILE; png = one PNG per page in each tile folder;
+    // both = both formats. No empty retained/small report is generated.
     "format": "pdf",
-    // Auxiliary raw display bitmaps, spectral arrays and object/edge CSVs.
+    // true enables auxiliary per-object/overlap CSVs, spectral NPZ arrays, additional maps and
+    // raw display bitmaps (PNG mode). false retains essential summaries, selected figures and
+    // matching spectral metrics.
     "save_detail_files": false,
-    // Save reconstructed probability, retained/small masks and derivative map.
+    // true saves reconstructed probability, retained plaque mask, small-plaque mask and
+    // normalized derivative NRRDs on the native MIR grid. false omits these optional output
+    // maps; reusable archive files are retained.
     "save_nrrd": true,
+    // true displays figures interactively during generation; false uses a noninteractive
+    // backend and writes files without opening figure windows.
     "show_figures": false,
+    // Figure export resolution (dots per inch) for ordinary/tile PNG and rasterized content in
+    // tile PDFs. Whole-section cyan overlays use their fixed 400 DPI setting.
     "dpi": 300,
+    // Fixed lower/upper display limits for the raw-offset ratio mean(1626, 1630, 1634)/1466
+    // cm⁻¹. Whole-section contrast is applied before registration/cropping; limits do not alter
+    // predictions.
     "ratio_limits": [
       0.734044,
       0.934044
     ],
+    // Power-law gamma for globally rendered MIR ratio display. Less than 1 brightens midtones,
+    // greater than 1 darkens them. All tile crops inherit the same contrast.
     "ratio_gamma": 0.75,
+    // Lower/upper intensity percentiles used to set IF grayscale contrast for plotting, unless
+    // if_fixed_limits is supplied. Values range 0–100.
     "if_contrast_percentiles": [
       1.0,
       99.5
     ],
+    // Power-law gamma for IF intensity display. 1 = linear, below 1 brightens midtones, above 1
+    // darkens them; does not change plaque labels or analysis.
     "if_gamma": 1.0,
+    // Optional fixed [minimum, maximum] IF intensity display limits. null uses IF contrast
+    // percentiles; fixed limits can be useful for uniform cross-section contrast.
     "if_fixed_limits": null
   }
 }
