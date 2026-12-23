@@ -31,20 +31,15 @@ flowchart TD
   W1 (tissue preparation), W2 (prediction) and W4 (LMD mask) form the extraction
   pipeline; W3 (tile analysis) is optional.
 
-## Shared conventions
+## Workflow organization
 
-The common [configuration reader](config_io.py) supports JSON and JSONC.
-Keep shared algorithms outside the workflow families and put example configuration
-files and family-specific documentation in the relevant family directory.
-Add future workflow families as sibling packages, each with a README and configs/
-directory. Update this index and the package-data declaration when adding a family.
+Each workflow belongs to its corresponding workflow family.
+Python implementations, annotated configuration templates,
+and workflow-specific documentation are maintained together.
 
-## Compatibility
+Import workflows from their respective family modules:
 
-Existing Python imports and direct scripts at the old workflow module locations
-remain supported through compatibility wrappers. New code should import from the
-family-specific modules. The example templates formerly in workflows/configs/
-now live in each family's configs/ directory; update paths to those templates.
-Private configuration files stored elsewhere and existing data/output folders are
-not moved. Relative data paths in copied or moved configurations must be checked
-against the workflow's documented path-resolution rules.
+- `spatialmirif.workflows.MIRIFDatasetPreparation`
+- `spatialmirif.workflows.MIRPredictions`
+
+Shared configuration parsing is provided by `config_io.py`.
