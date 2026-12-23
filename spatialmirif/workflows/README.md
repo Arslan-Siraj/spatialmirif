@@ -2,6 +2,8 @@
 
 A configurable, reproducible pipeline for constructing immunofluorescence (IF)-guided mid-infrared (MIR) hyperspectral patch datasets. Workflows 1–5 operate on individual tissue sections, starting from spatially aligned images and producing raw and optionally preprocessed hyperspectral patch datasets. Workflow 6 prepares a multi-section, model-independent dataset with frozen labels and grouped splits without copying spectra.
 
+> **MIR-only deployment:** For pretrained-model prediction on new tissue sections, optional tile-level spectral analysis and LMD mask generation without IF, see the [MIR prediction workflows](MIRPredictions/README.md). These are separate from the IF-guided training-data preparation workflows below.
+
 ## Workflow overview
 
 The numbers indicate the recommended execution order. Each workflow is independently executable and consumes explicit input paths rather than requiring the previous workflow to be executed in the same Python session.
