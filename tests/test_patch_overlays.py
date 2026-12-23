@@ -180,7 +180,7 @@ def test_real_geometry_and_if_resampling(tmp_path):
 
 def test_overlays_only_uses_completed_dataset_without_rerunning(tmp_path, monkeypatch):
     """Integration test for the actual installed MIRPatchDataset entry point."""
-    w=importlib.import_module('spatialmirif.workflows.MIRPatchDataset')
+    w=importlib.import_module('spatialmirif.workflows.MIRIFDatasetPreparation.MIRPatchDataset')
     assert hasattr(w.MIRPatchDataset,'GeneratePatchOverlays')
     root=tmp_path/'output';root.mkdir()
     inputs={}

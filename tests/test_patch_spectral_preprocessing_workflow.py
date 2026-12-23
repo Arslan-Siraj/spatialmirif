@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-w = importlib.import_module('spatialmirif.workflows.MIRPatchSpectralPreprocessing')
+w = importlib.import_module('spatialmirif.workflows.MIRIFDatasetPreparation.MIRPatchSpectralPreprocessing')
 
 
 @pytest.fixture

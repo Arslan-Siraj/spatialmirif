@@ -35,4 +35,6 @@ include = ["spatialmirif*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"spatialmirif.workflows" = ["configs/*.json", "configs/*.jsonc"]
+"spatialmirif.workflows" = ["README.md"]
+"spatialmirif.workflows.MIRIFDatasetPreparation" = ["README.md", "configs/*.json", "configs/*.jsonc"]
+"spatialmirif.workflows.MIRPredictions" = ["README.md", "configs/*.json", "configs/*.jsonc"]

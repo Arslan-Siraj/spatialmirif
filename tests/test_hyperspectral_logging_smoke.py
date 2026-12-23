@@ -2,7 +2,7 @@ import importlib.util, json, tempfile
 from pathlib import Path
 import numpy as np
 import pandas as pd
-p=Path(__file__).resolve().parents[1] / 'spatialmirif' / 'workflows' / 'MIRHyperspectralDataset.py'
+p=Path(__file__).resolve().parents[1] / 'spatialmirif' / 'workflows' / 'MIRIFDatasetPreparation' / 'MIRHyperspectralDataset.py'
 spec=importlib.util.spec_from_file_location('hyp',p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 root=Path(tempfile.mkdtemp())
 source=root/'manifest.csv'

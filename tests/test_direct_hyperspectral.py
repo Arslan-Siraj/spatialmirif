@@ -3,8 +3,8 @@ from pathlib import Path
 import importlib.util
 import json
 
-MODULE = Path(__file__).resolve().parents[1] / "spatialmirif/workflows/MIRHyperspectralDataset.py"
-CONFIG = Path(__file__).resolve().parents[1] / "spatialmirif/workflows/configs/config_MIR_hyperspectral_dataset.jsonc"
+MODULE = Path(__file__).resolve().parents[1] / "spatialmirif/workflows/MIRIFDatasetPreparation/MIRHyperspectralDataset.py"
+CONFIG = Path(__file__).resolve().parents[1] / "spatialmirif/workflows/MIRIFDatasetPreparation/configs/config_MIR_hyperspectral_dataset.jsonc"
 spec = importlib.util.spec_from_file_location("mir_hyperspectral", MODULE)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

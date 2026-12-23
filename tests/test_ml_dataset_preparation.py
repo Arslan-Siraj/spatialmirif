@@ -8,9 +8,9 @@ import pytest
 from spatialmirif.ml_dataset import MIRDataset
 from spatialmirif.ml_dataset.pixel_labels import build_pixel_labels
 from spatialmirif.ml_dataset.validation import read_positive_ids
-from spatialmirif.workflows import MIRMLDatasetPreparation
+from spatialmirif.workflows.MIRIFDatasetPreparation import MIRMLDatasetPreparation
 
-wf = importlib.import_module('spatialmirif.workflows.MIRMLDatasetPreparation')
+wf = importlib.import_module('spatialmirif.workflows.MIRIFDatasetPreparation.MIRMLDatasetPreparation')
 
 
 def write_json(p,obj):

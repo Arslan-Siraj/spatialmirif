@@ -2,16 +2,16 @@
 
 A reproducible, MIR-only workflow for applying pretrained segmentation models to tissue sections, inspecting predicted plaque spectra, and generating candidate regions for laser microdissection (LMD).
 
-No immunofluorescence (IF) image, IF annotation, training dataset or evaluation report is required. Model training is performed separately. The [IF-guided dataset preparation workflows](../README.md) remain available for constructing training datasets.
+No immunofluorescence (IF) image, IF annotation, training dataset or evaluation report is required. Model training is performed separately. The [IF-guided dataset preparation workflows](../MIRIFDatasetPreparation/README.md) remain available for constructing training datasets.
 
 ## Workflow overview
 
 | No. | Workflow | Purpose | Annotated configuration |
 | --- | --- | --- | --- |
-| 1 | [MIRTissuePreparation](#w1--mir-tissue-preparation) | Detect and curate eligible tissue on the native MIR grid | [JSONC](../configs/config_MIR_tissue_preparation.jsonc) |
-| 2 | [MIRWholeTissuePrediction](#w2--mir-whole-tissue-prediction) | Apply a pretrained model and reconstruct whole-section probabilities | [JSONC](../configs/config_MIR_whole_tissue_prediction.jsonc) |
-| 3 (optional) | [MIRPlaqueTileAnalysis](#w3--mir-plaque-tile-analysis-optional) | Inspect predicted objects and their spectral properties | [JSONC](../configs/config_MIR_plaque_tile_analysis.jsonc) |
-| 4 | [MIRLMDExtractionMask](#w4--mir-lmd-extraction-mask) | Generate native-grid candidate masks for LMD | [JSONC](../configs/config_MIR_LMD_extraction_mask.jsonc) |
+| 1 | [MIRTissuePreparation](#w1--mir-tissue-preparation) | Detect and curate eligible tissue on the native MIR grid | [JSONC](configs/config_MIR_tissue_preparation.jsonc) |
+| 2 | [MIRWholeTissuePrediction](#w2--mir-whole-tissue-prediction) | Apply a pretrained model and reconstruct whole-section probabilities | [JSONC](configs/config_MIR_whole_tissue_prediction.jsonc) |
+| 3 (optional) | [MIRPlaqueTileAnalysis](#w3--mir-plaque-tile-analysis-optional) | Inspect predicted objects and their spectral properties | [JSONC](configs/config_MIR_plaque_tile_analysis.jsonc) |
+| 4 | [MIRLMDExtractionMask](#w4--mir-lmd-extraction-mask) | Generate native-grid candidate masks for LMD | [JSONC](configs/config_MIR_LMD_extraction_mask.jsonc) |
 
 ```mermaid
 flowchart TD
@@ -57,7 +57,7 @@ Supply individual input files from the same section/run. No workflow automatical
 
 ## W1 — MIR tissue preparation
 
-[Python implementation](MIRTissuePreparation.py) · [Annotated configuration](../configs/config_MIR_tissue_preparation.jsonc)
+[Python implementation](MIRTissuePreparation.py) · [Annotated configuration](configs/config_MIR_tissue_preparation.jsonc)
 
 ### Description
 
@@ -93,7 +93,7 @@ Set `manual_mode` to `opencv` to edit interactively; `load` to supply binary NRR
 
 ## W2 — MIR whole-tissue prediction
 
-[Python implementation](MIRWholeTissuePrediction.py) · [Annotated configuration](../configs/config_MIR_whole_tissue_prediction.jsonc)
+[Python implementation](MIRWholeTissuePrediction.py) · [Annotated configuration](configs/config_MIR_whole_tissue_prediction.jsonc)
 
 ### Description
 
@@ -160,7 +160,7 @@ Use the unthresholded probability image for W3/W4 so their threshold and size cu
 
 ## W3 — MIR plaque tile analysis (optional)
 
-[Python implementation](MIRPlaqueTileAnalysis.py) · [Annotated configuration](../configs/config_MIR_plaque_tile_analysis.jsonc)
+[Python implementation](MIRPlaqueTileAnalysis.py) · [Annotated configuration](configs/config_MIR_plaque_tile_analysis.jsonc)
 
 ### Description
 
@@ -206,7 +206,7 @@ Empty object categories produce no individual-object pages. PDF reports, optiona
 
 ## W4 — MIR LMD extraction mask
 
-[Python implementation](MIRLMDExtractionMask.py) · [Annotated configuration](../configs/config_MIR_LMD_extraction_mask.jsonc)
+[Python implementation](MIRLMDExtractionMask.py) · [Annotated configuration](configs/config_MIR_LMD_extraction_mask.jsonc)
 
 ### Description
 

@@ -15,12 +15,12 @@ import pytest
 from spatialmirif.workflows.config_io import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'spatialmirif' / 'workflows' / 'IFPositivePlaqueDetection.py'
-CONFIG = ROOT / 'spatialmirif' / 'workflows' / 'configs' / 'config_IF_positive_plaques_workflow.jsonc'
+SCRIPT = ROOT / 'spatialmirif' / 'workflows' / 'MIRIFDatasetPreparation' / 'IFPositivePlaqueDetection.py'
+CONFIG = ROOT / 'spatialmirif' / 'workflows' / 'MIRIFDatasetPreparation' / 'configs' / 'config_IF_positive_plaques_workflow.jsonc'
 
 
 def runner():
-    return importlib.import_module('spatialmirif.workflows.IFPositivePlaqueDetection')
+    return importlib.import_module('spatialmirif.workflows.MIRIFDatasetPreparation.IFPositivePlaqueDetection')
 
 
 def _config(tmp_path):
@@ -45,7 +45,6 @@ def _config(tmp_path):
     cfg.write_text('// Synthetic test configuration\n' + json.dumps(data, indent=2), encoding='utf-8')
     return cfg, data
 
-
 def test_original_parameter_keys_are_all_preserved(tmp_path):
     mod = runner()
     cfg, _ = _config(tmp_path)
@@ -56,7 +55,6 @@ def test_original_parameter_keys_are_all_preserved(tmp_path):
     assert config['parameters']['QC_MIN_RADIUS_UM'] == 6.0
     assert config['parameters']['QC_MAX_RADIUS_UM'] == 50.0
     assert config['parameters']['LOG_THRESHOLD_REL'] == 0.15
-
 
 def test_check_inputs_does_not_create_output(tmp_path):
     mod = runner()
