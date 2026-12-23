@@ -1,63 +1,103 @@
-// W3 uses individual W1/W2 files; relative paths resolve from this file.
+// W3 — OPTIONAL whole-section and tile spectral analysis. Uses only completed W1/W2 files.
+// Replace example paths locally. All defaults are unchanged.
+
 {
+  // Configuration schema version; keep at 1.
   "$schema_version": 1,
+  // Unique section identifier; must match upstream workflow metadata.
   "sample_name": "example",
+  // Explicit paths. Relative paths are resolved relative to this JSONC file.
   "paths": {
+    // W1 final eligible tissue binary NRRD.
     "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    // W1 tissue_preparation.json from the same mask.
     "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    // Unthresholded W2 probability map from the matching reconstruction (method-specific).
     "probability_nrrd": "./example/W2/reconstruction/hann_probability.nrrd",
+    // MIR_ratio_display.nrrd from that same W2 reconstruction.
     "ratio_display_nrrd": "./example/W2/reconstruction/MIR_ratio_display.nrrd",
+    // W2 reconstruction_settings.json associated with these maps.
     "reconstruction_settings_json": "./example/W2/reconstruction/reconstruction_settings.json",
+    // W2 reconstruction_status.json; must indicate success.
     "reconstruction_status_json": "./example/W2/reconstruction/reconstruction_status.json",
+    // W2 patch_archive_manifest.json for the source prediction archive.
     "prediction_manifest_json": "./example/W2/archive/patch_archive_manifest.json",
+    // W2 run_status.json; must indicate a successful, finalized archive.
     "prediction_status_json": "./example/W2/archive/run_status.json",
+    // W2 native reference image defining the physical analysis grid.
     "native_reference_nrrd": "./example/W2/archive/native_reference.nrrd",
+    // W2 final measured valid prediction mask; must be inside W1 tissue.
     "eligible_mask_npy": "./example/W2/archive/eligible_tissue_mask_on_MIR.npy",
+    // W2 valid spectral context mask; eligible pixels must have valid context.
     "context_valid_npy": "./example/W2/archive/context_valid.npy",
+    // W2 archived wavenumber array (cm⁻¹).
     "wavenumbers_npy": "./example/W2/archive/wavenumbers_cm1.npy",
+    // W2 float32 preprocessed spectral cache; keep_preprocessed_cache must be true.
     "preprocessed_cache_npy": "./example/W2/archive/_preprocessed_context_cache.npy",
+    // Parent directory for new timestamped results; previous runs are not overwritten.
     "output_root": "./example/W3"
   },
+  // Whole-section object analysis and optional tile spectral reports.
   "analysis": {
+    // Select the saved map: "mean", "hann" or "max"; must match probability_nrrd.
     "method": "hann",
+    // Minimum reconstructed probability for a positive pixel (0–1).
     "threshold": 0.8,
+    // Side length of a non-overlapping report tile in native MIR pixels.
     "tile_size": 160,
+    // Minimum fraction of actual tile pixels eligible for analysis (0–1).
     "min_tissue_fraction": 0.05,
+    // "random" region-based sampling, "all" qualifying tiles, or "ids" for explicit IDs.
     "tile_selection": "random",
-    "tiles_to_run": [
-      9,
-      18
-    ],
+    // Unique positive tile IDs, used only when tile_selection is "ids".
+    "tiles_to_run": [9, 18],
+    // Number of randomly selected qualifying tiles per horizontal left/center/right region.
     "random_per_region": 1,
+    // Prefer tiles containing predicted objects when available in each region.
     "random_require_plaques": true,
+    // Nonnegative seed for reproducible random tile and background selection.
     "random_seed": 42,
+    // Number of individual object spectra/IDs per report page (1–10).
     "objects_per_page": 8,
+    // Export PDF reports; at least one of save_pdf/save_png must be true.
     "save_pdf": true,
+    // Export additional PNG reports; not needed if PDF is sufficient.
     "save_png": false,
+    // Also save extra masks, RGB previews, duplicate CSVs and per-tile background tables.
     "save_auxiliary_files": false,
+    // Save per-tile spectral mean NPZ arrays for later quantitative analysis.
     "save_tile_spectra": true,
+    // Figure export resolution (dots per inch).
     "dpi": 300,
+    // Maximum model score for a low-score reference disk; below detection threshold.
     "background_score_max": 0.15,
+    // Low-score reference disk radius in MIR pixels.
     "background_radius": 3,
+    // Maximum number of low-score reference disks per selected tile; 0 disables.
     "background_count": 10,
+    // Minimum distance from predicted pixels required across each reference disk (pixels).
     "background_min_distance": 5,
+    // Minimum spacing between reference-disk centers (pixels).
     "background_center_separation": 11,
+    // Odd Savitzky–Golay derivative window in spectral channels; greater than polyorder.
     "deriv_window": 11,
+    // Savitzky–Golay polynomial order for second derivative; at least 2.
     "deriv_polyorder": 3,
-    "neg2_bands_cm1": [
-      1626.0,
-      1630.0,
-      1634.0
-    ],
-    "neg2_amide_i": [
-      1600.0,
-      1700.0
-    ],
+    // Three ascending target wavenumbers (cm⁻¹); nearest measured bands are used.
+    "neg2_bands_cm1": [1626.0, 1630.0, 1634.0],
+    // Ascending Amide I integration endpoints (cm⁻¹); require positive integrated area.
+    "neg2_amide_i": [1600.0, 1700.0],
+    // Number of spatial rows per bounded normalized-derivative calculation block.
     "neg2_block_rows": 32,
+    // Percentile of absolute finite derivative values for the symmetric color limit.
     "neg2_display_percentile": 99.0,
+    // Positive fixed symmetric derivative display limit; null selects the percentile automatically.
     "neg2_vlim": null,
+    // Minimum positive integrated Amide I absorbance area for normalization.
     "neg2_min_amide_area": 1e-12,
+    // Equivalent whole-object radius cutoff (µm); smaller objects are reported separately.
     "min_plaque_radius_um": 5.0,
+    // Display figures interactively in addition to writing them; false on headless systems.
     "show_figures": false
   }
 }

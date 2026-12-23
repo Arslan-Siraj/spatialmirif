@@ -1,32 +1,58 @@
-// W1: MIR-only tissue image preparation. Paths are relative to this config.
-// Public template: replace example paths locally. Output directory must not exist.
+// W1 — MIR-only tissue preparation. No IF or model required.
+// Replace example paths locally. All defaults are unchanged.
+
 {
+  // Configuration schema version; keep at 1.
   "$schema_version": 1,
+  // Unique section identifier; must match upstream workflow metadata.
   "sample_name": "example",
+  // Explicit paths. Relative paths are resolved relative to this JSONC file.
   "paths": {
+    // Native scalar MIR reference NRRD, typically 1650 cm⁻¹; 2D/singleton-z, spacing in mm.
     "mir_reference_nrrd": "./example/MIR_1650.nrrd",
+    // Fresh output directory; must not already exist.
     "output_dir": "./example/MIR1650_tissue_detection",
+    // Optional native-grid binary addition mask or OpenCV seed; null if unused.
     "manual_additions_nrrd": null,
+    // Optional native-grid binary exclusion mask or OpenCV seed; null if unused.
     "manual_exclusions_nrrd": null
   },
+  // Physical tissue detection and cleanup parameters.
   "parameters": {
+    // Automatic threshold: "otsu" or "manual_normalized_threshold".
     "tissue_method": "otsu",
+    // Tissue intensity relative to background: "high" or "low".
     "tissue_polarity": "high",
+    // Lower/upper intensity percentiles used to normalize the finite MIR values.
     "normalization_percentiles": [1.0, 99.5],
+    // Gaussian smoothing sigma in µm; 0 disables smoothing.
     "smooth_sigma_um": 8.0,
+    // Threshold on the normalized 0–1 image; used only by the manual threshold method.
     "manual_normalized_threshold": 0.15,
+    // Remove automatic tissue components smaller than this area (µm²).
     "min_component_area_um2": 10000.0,
+    // Physical morphological closing radius (µm); 0 disables closing.
     "closing_radius_um": 20.0,
+    // Fill internal holes up to this area (µm²); 0 disables hole filling.
     "max_hole_area_um2": 10000.0,
+    // If true, retain only the largest detected tissue component.
     "keep_largest_tissue_component": false,
+    // Remove a tissue/image-edge border of this width (µm), before manual exclusions.
     "border_exclusion_um": 30.0
   },
+  // Manual editing and output controls.
   "options": {
-    "manual_mode": "opencv", // opencv, load, none
+    // "opencv" for desktop editing, "load" for supplied binary masks, "none" for no edits.
+    "manual_mode": "opencv",
+    // Enable adding tissue before border exclusion; load mode needs an additions file.
     "manual_additions": false,
+    // Enable exclusions after border removal; load mode needs an exclusion file.
     "manual_exclusions": true,
+    // Save automatic tissue, additions, manual exclusions and border masks as NRRDs.
     "save_intermediate_files": false,
+    // Display figures interactively in addition to writing them; false on headless systems.
     "show_figures": false,
+    // Figure export resolution (dots per inch).
     "dpi": 300
   }
 }

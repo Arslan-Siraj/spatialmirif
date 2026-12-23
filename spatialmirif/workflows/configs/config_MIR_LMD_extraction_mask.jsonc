@@ -1,55 +1,93 @@
-// W4: explicit W1/W2 input files; no W3 outputs needed.
+// W4 — MIR LMD extraction mask. Uses completed W1/W2 files directly; W3 is not required.
+// Replace example paths locally. All defaults are unchanged.
+
 {
+  // Configuration schema version; keep at 1.
   "$schema_version": 1,
+  // Unique section identifier; must match upstream workflow metadata.
   "sample_name": "example",
+  // Explicit paths. Relative paths are resolved relative to this JSONC file.
   "paths": {
+    // W1 final eligible tissue binary NRRD.
     "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    // W1 tissue_preparation.json from the same mask.
     "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    // Unthresholded hann_probability.nrrd from the matching W2 reconstruction.
     "probability_nrrd": "./example/W2/reconstruction/hann_probability.nrrd",
+    // MIR_ratio_display.nrrd from that same W2 reconstruction.
     "ratio_display_nrrd": "./example/W2/reconstruction/MIR_ratio_display.nrrd",
+    // W2 reconstruction_settings.json associated with these maps.
     "reconstruction_settings_json": "./example/W2/reconstruction/reconstruction_settings.json",
+    // W2 reconstruction_status.json; must indicate success.
     "reconstruction_status_json": "./example/W2/reconstruction/reconstruction_status.json",
+    // W2 patch_archive_manifest.json for the source prediction archive.
     "prediction_manifest_json": "./example/W2/archive/patch_archive_manifest.json",
+    // W2 run_status.json; must indicate a successful, finalized archive.
     "prediction_status_json": "./example/W2/archive/run_status.json",
+    // W2 native reference image defining the physical analysis grid.
     "native_reference_nrrd": "./example/W2/archive/native_reference.nrrd",
+    // W2 final measured valid prediction mask; must be inside W1 tissue.
     "eligible_mask_npy": "./example/W2/archive/eligible_tissue_mask_on_MIR.npy",
+    // W2 valid spectral context mask; eligible pixels must have valid context.
     "context_valid_npy": "./example/W2/archive/context_valid.npy",
+    // W2 archived wavenumber array (cm⁻¹).
     "wavenumbers_npy": "./example/W2/archive/wavenumbers_cm1.npy",
+    // W2 float32 preprocessed spectral cache; keep_preprocessed_cache must be true.
     "preprocessed_cache_npy": "./example/W2/archive/_preprocessed_context_cache.npy",
+    // Parent directory for new timestamped results; previous runs are not overwritten.
     "output_root": "./example/W4"
   },
+  // Hann-based connected-component filtering and LMD morphology.
   "extraction": {
+    // Must be "hann" for W4; matches the input probability map.
     "method": "hann",
+    // Require the saved W2 Hann alpha to equal this value.
     "expected_hann_alpha": 0.5,
+    // Require the saved W2 Hann floor to equal this value.
     "expected_hann_floor": 0.001,
+    // Minimum reconstructed probability for a positive pixel (0–1).
     "threshold": 0.8,
+    // Initial minimum equivalent connected-object radius (µm) before morphology.
     "initial_radius_um": 5.0,
+    // Physical dilation radius (µm), clipped to valid eligible tissue.
     "dilation_um": 15.0,
+    // Physical erosion radius (µm) after hole filling.
     "erosion_um": 10.0,
+    // Minimum final connected extraction area (µm²), after dilation/fill/erosion.
     "final_area_um2": 300.0,
+    // 4 or 8 connected foreground pixels; hole background uses complementary connectivity.
     "foreground_connectivity": 4,
+    // Odd Savitzky–Golay derivative window in spectral channels; greater than polyorder.
     "deriv_window": 9,
+    // Savitzky–Golay polynomial order for second derivative; at least 2.
     "deriv_polyorder": 3,
-    "neg2_bands_cm1": [
-      1626.0,
-      1630.0,
-      1634.0
-    ],
-    "amide_i_limits": [
-      1600.0,
-      1700.0
-    ],
+    // Three ascending target wavenumbers (cm⁻¹); nearest measured bands are used.
+    "neg2_bands_cm1": [1626.0, 1630.0, 1634.0],
+    // Ascending target Amide I integration endpoints (cm⁻¹); nearest measured endpoints are used.
+    "amide_i_limits": [1600.0, 1700.0],
+    // Reject nonfinite or near-zero integrated Amide I area below this absolute magnitude.
     "min_abs_amide_area": 1e-12,
+    // If true reject negative integrated area; false retains signed nonzero area as in reference.
     "positive_amide_area_only": false,
+    // Percentile of absolute finite derivative values for symmetric display contrast.
     "deriv_display_percentile": 99.0,
+    // Number of spatial rows per bounded normalized-derivative block.
     "deriv_block_rows": 32,
+    // Figure-only rotation in 90° counterclockwise steps (0–3); NRRDs remain native.
     "rotation_k": 3,
+    // Figure export resolution (dots per inch).
     "dpi": 300,
+    // Cyan contour linewidth in Matplotlib points.
     "contour_linewidth": 0.4,
+    // Export PDF reports; at least one of save_pdf/save_png must be true.
     "save_pdf": true,
+    // Export additional PNG reports; not needed if PDF is sufficient.
     "save_png": false,
+    // Copy the W2 ratio NRRD into W4 outputs; false avoids duplicate files.
     "copy_ratio_nrrd": false,
+    // Save additional intermediate binary morphology masks as NRRDs.
     "save_stage_masks": false,
+    // Display figures interactively in addition to writing them; false on headless systems.
     "show_figures": false
   }
 }

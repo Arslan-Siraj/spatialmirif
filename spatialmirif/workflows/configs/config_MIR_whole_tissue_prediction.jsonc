@@ -1,60 +1,100 @@
-// W2: all paths are explicit; relative paths resolve from this configuration.
-// Use the original TRAINING W5 preprocessing_parameters.json, not a new inference recipe.
-// Only trust your own model definition and checkpoint files.
+// W2 — Pretrained MIR prediction and reusable probability reconstruction.
+// Replace example paths locally. All defaults are unchanged.
+
 {
+  // Configuration schema version; keep at 1.
   "$schema_version": 1,
+  // Unique section identifier; must match upstream workflow metadata.
   "sample_name": "example",
+  // Explicit paths. Relative paths are resolved relative to this JSONC file.
   "paths": {
+    // Original MIR hyperspectral Zarr directory for this section.
     "mir_zarr": "./example/2.zarr",
+    // Acquisition INFO text file corresponding to the original Zarr.
     "mir_info": "./example/INFO.txt",
+    // Native MIR reference image used in W1; must match its geometry and pixel alignment.
     "mir_reference_nrrd": "./example/MIR_1650.nrrd",
+    // W1 final eligible tissue binary NRRD.
     "tissue_mask_nrrd": "./example/W1/MIR_final_eligible_tissue.nrrd",
+    // W1 tissue_preparation.json, associated with exactly the same mask.
     "tissue_metadata_json": "./example/W1/tissue_preparation.json",
+    // Trusted Python source containing the trained model architecture.
     "model_definition_py": "./trained_model/model_definition.py",
+    // Exact training spectral axis (cm⁻¹) as a NumPy array.
     "model_wavenumbers_npy": "./trained_model/frozen_dataset/wavenumbers_cm1.npy",
+    // Verified training preprocessing recipe (baseline, smoothing and float32 dtype).
     "preprocessing_metadata_json": "./training_W5/preprocessing_parameters.json",
-    "checkpoints": [
-      "./trained_model/cv/fold_01/best_model.pt",
-      "./trained_model/cv/fold_02/best_model.pt",
-      "./trained_model/cv/fold_03/best_model.pt",
-      "./trained_model/cv/fold_04/best_model.pt",
-      "./trained_model/cv/fold_05/best_model.pt"
-    ],
+    // Explicit list of trusted model checkpoint files; one or more, no duplicates.
+    "checkpoints": ["./trained_model/cv/fold_01/best_model.pt", "./trained_model/cv/fold_02/best_model.pt", "./trained_model/cv/fold_03/best_model.pt", "./trained_model/cv/fold_04/best_model.pt", "./trained_model/cv/fold_05/best_model.pt"],
+    // Parent directory for new timestamped results; previous runs are not overwritten.
     "output_root": "./example/MIRPredictions"
   },
+  // Model input contract, execution device and memory/performance settings.
   "inference": {
+    // Class name in model_definition_py; must match the checkpoint architecture.
     "model_class": "CapsuleAttentionUNet",
-    "trusted_model_files": false, // set true only after verifying your own training artifacts
+    // Set true only after verifying your own architecture/checkpoints; required for inference.
+    "trusted_model_files": false,
+    // Square model input/output patch side length in native MIR pixels.
     "patch_size": 16,
+    // Number of input spectral channels required by the trained model.
     "channels": 213,
+    // Expected native MIR sampling in µm; checked against input geometry.
     "expected_pixel_size_um": 4.338395,
+    // Patch start spacing in pixels, 1–patch_size; smaller means more overlap.
     "stride": 8,
+    // PyTorch device, e.g. "cpu" or "cuda:0"; CUDA must be available if requested.
     "device": "cuda:0",
+    // Number of model patches per inference batch; reduce if memory is insufficient.
     "batch_size": 64,
+    // Maximum spatial row-block height for bounded lazy spectral reads (pixels).
     "row_block": 64,
+    // Number of independent spectra per preprocessing worker task.
     "preprocess_batch": 256,
+    // Number of parallel CPU preprocessing workers; choose for available CPU/RAM.
     "cpu_workers": 8,
+    // Maximum buffered spectra per preprocessing group; bounds memory.
     "preprocess_group": 8192,
+    // Upper bound on spatial pixels in a lazy-read rectangle.
     "max_read_pixels": 32768,
+    // Retain the float32 spectral cache; true is required for W3 and W4.
     "keep_preprocessed_cache": true,
+    // Reject measured spectra whose entire spectral vector is zero.
     "exclude_all_zero_spectra": true,
+    // Allow a W1 reference hash mismatch only for verified identical image/grid re-encoding.
     "allow_reference_reencoding": false,
+    // Compare serial and parallel preprocessing on a sample of spectra.
     "parity_check": true,
+    // Additionally check AsLS parity against Octavvs when available and applicable.
     "check_octavvs_parity": true
   },
+  // Spatial aggregation, mask filtering and full-section figure settings.
   "reconstruction": {
+    // Nonempty list of spatial aggregation methods: "mean", "hann", "max". Include hann for W4.
     "methods": ["mean", "hann", "max"],
-    "threshold": 0.80,
+    // Minimum reconstructed probability for a positive pixel (0–1).
+    "threshold": 0.8,
+    // Exponent applied to floored 2D Hann weights: 0=mean, 0.5=soft, 1=standard, >1=stronger.
     "hann_alpha": 0.5,
+    // Positive lower bound on 2D Hann weights before exponentiation (0 < floor ≤ 1).
     "hann_floor": 0.001,
+    // For Max: "ensemble_then_spatial" or "spatial_then_ensemble".
     "max_order": "ensemble_then_spatial",
+    // Minimum full-component equivalent radius (µm); applied after thresholding.
     "min_plaque_radius_um": 5.0,
+    // Fixed lower/upper display limits for the raw-offset MIR ratio; not probability limits.
     "ratio_limits": [0.734044, 0.934044],
+    // Positive PowerNorm gamma for ratio-image display contrast only.
     "ratio_gamma": 0.75,
+    // "full_measured" displays whole measured field; "eligible" displays only prediction domain.
     "ratio_domain": "full_measured",
+    // Cyan contour line width (Matplotlib points) for ratio overlays.
     "contour_linewidth": 0.35,
+    // Figure export resolution (dots per inch).
     "dpi": 300,
+    // Display figures interactively in addition to writing them; false on headless systems.
     "show_figures": false,
+    // Verify recorded archive hashes before reconstructing; recommended true.
     "verify_archive": true
   }
 }
