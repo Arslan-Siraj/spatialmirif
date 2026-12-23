@@ -680,7 +680,7 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                     cv2.rectangle(preview, tuple(screen_poly([state['start']])[0]),
                                   tuple(screen_poly([state['cursor']])[0]), (0,255,255), 2)
             preview[locked_view] = fixed_pixels
-            legend = 'Dark red=locked; bright red=manual' if selectable_mask is not None else ('Yellow=added' if edit_color==(0,255,255) else 'Red=excluded')
+            legend = ('Dark red=locked; yellow=added' if edit_color==(0,255,255) else 'Dark red=locked; bright red=manual') if selectable_mask is not None else ('Yellow=added' if edit_color==(0,255,255) else 'Red=excluded')
             cv2.putText(preview, f"Mode: {state['mode'].upper()} | Zoom: {scale/fit:.1f}x | {legend}",
                         (12, 26), cv2.FONT_HERSHEY_SIMPLEX, .6, (0,240,255), 2)
             cv2.imshow(window, preview)

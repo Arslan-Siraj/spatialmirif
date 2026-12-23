@@ -75,6 +75,7 @@ Creates a spatial mask of tissue eligible for subsequent inference:
 | --- | --- |
 | `mir_reference_nrrd` | Scalar native MIR image, typically 1650 cm⁻¹; 2D or singleton-z, spatial spacing in mm |
 | `manual_additions_nrrd`, `manual_exclusions_nrrd` | Optional native-grid binary masks for loading or initializing the editor |
+| `existing_tissue_mask_nrrd`, `existing_tissue_metadata_json` | Previous W1 final mask and its metadata; required only in `edit_existing` mode |
 | `output_dir` | New destination directory |
 
 | Output file | Downstream use |
@@ -90,6 +91,36 @@ The W1 mask is a spatial eligibility mask, not a spectral validity mask. W2 veri
 ### Manual editing
 
 Set `manual_mode` to `opencv` to edit interactively; `load` to supply binary NRRDs for the enabled edits; or `none` for automatic-only processing. OpenCV controls: **F** freehand, **B** box, **P** polygon, **H** pan, wheel/+/- zoom, middle-drag pan, **0** fit, right-click/Enter close polygon, **U** undo, **R** reset, **S** save, **Q/Esc** cancel. Cancellation does not publish an output.
+
+### Revise existing tissue preparation
+
+W1 has two processing modes: `new` (default, unchanged) and `edit_existing`.
+To edit an existing result, point to the original MIR NRRD, the previous
+`MIR_final_eligible_tissue.nrrd`, its `tissue_preparation.json`, and a fresh output directory.
+No intermediate files are required. The source and previous mask hashes, native
+geometry, section and counts are checked before editing.
+
+For exclusion-only revisions, set `manual_additions: false`; automatic detection
+and border erosion are skipped, and only the previous eligible pixels can be
+excluded. For additions, W1 recovers the original automatic tissue from the
+saved detection parameters, verifies the original threshold/count, and permits
+restoration inside the original automatic tissue after border erosion. The
+previous eligible pixels are always preserved until explicitly excluded. The
+border is never reapplied to the curated mask. Previously excluded regions outside
+the original automatic tissue (e.g. original manually added tissue) cannot in
+general be recovered safely without intermediate masks. Rerun in `new` mode for
+a different automatic detection recipe or for additions beyond this domain.
+
+The saved parameter values take precedence in revision mode. The OpenCV controls
+remain the same: use the addition editor to restore selected pixels, then the
+exclusion editor to remove selected pixels. In load mode, provide binary masks
+of the intended changes, not complete replacement masks. Changes outside the
+allowed domain are clipped. Revision QC shows the previous tissue, editing
+domain, restored and removed pixels and the new final tissue. The same four
+output filenames and W2 metadata contract are retained; revision metadata records
+the parent hashes and pixel counts. A fresh directory preserves the previous result.
+Existing W2 archives are not automatically modified; use a compatible W2 input
+or regenerate W2 for the revised mask.
 
 ## W2 — MIR whole-tissue prediction
 

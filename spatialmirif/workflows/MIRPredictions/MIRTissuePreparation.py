@@ -26,10 +26,10 @@ PARAMETER_DEFAULTS = {
 }
 OPTION_DEFAULTS = {
     'manual_additions':False, 'manual_exclusions':True,
-    'manual_mode':'opencv', 'save_intermediate_files':False,
+    'manual_mode':'opencv', 'processing_mode':'new', 'save_intermediate_files':False,
     'show_figures':True, 'dpi':300,
 }
-PATH_NAMES={'mir_reference_nrrd','output_dir','manual_additions_nrrd','manual_exclusions_nrrd'}
+PATH_NAMES={'mir_reference_nrrd','output_dir','manual_additions_nrrd','manual_exclusions_nrrd','existing_tissue_mask_nrrd','existing_tissue_metadata_json'}
 
 def read_config(config_json):
     path=Path(config_json).expanduser().resolve()
@@ -43,7 +43,7 @@ def read_config(config_json):
     for k in ('mir_reference_nrrd','output_dir'):
         if not raw.get(k):raise ValueError(f'Missing path: {k}')
     paths={k:((path.parent/Path(v).expanduser()).resolve() if v else None) for k,v in raw.items()}
-    for k in ('manual_additions_nrrd','manual_exclusions_nrrd'):paths.setdefault(k,None)
+    for k in ('manual_additions_nrrd','manual_exclusions_nrrd','existing_tissue_mask_nrrd','existing_tissue_metadata_json'):paths.setdefault(k,None)
     p=c.get('parameters',{});o=c.get('options',{})
     if set(p)-set(PARAMETER_DEFAULTS) or set(o)-set(OPTION_DEFAULTS):raise ValueError('Unknown parameters/options')
     p={**PARAMETER_DEFAULTS,**p};o={**OPTION_DEFAULTS,**o}
@@ -56,6 +56,10 @@ def read_config(config_json):
     if not isinstance(p['keep_largest_tissue_component'],bool):raise ValueError('keep_largest_tissue_component must be boolean')
     for k in ('manual_additions','manual_exclusions','save_intermediate_files','show_figures'):
         if not isinstance(o[k],bool):raise ValueError(f'{k} must be boolean')
+    if o['processing_mode'] not in ('new','edit_existing'):raise ValueError('Invalid processing_mode')
+    for key in ('existing_tissue_mask_nrrd','existing_tissue_metadata_json'):
+        if o['processing_mode']=='edit_existing' and paths[key] is None:raise ValueError(f'edit_existing requires {key}')
+        if o['processing_mode']=='new' and paths[key] is not None:raise ValueError(f'{key} is only supported in edit_existing mode')
     if o['manual_mode'] not in ('opencv','load','none'):raise ValueError('Invalid manual_mode')
     if not isinstance(o['dpi'],int) or o['dpi']<=0:raise ValueError('Invalid dpi')
     if o['manual_mode']=='load':
@@ -175,13 +179,152 @@ def _contour(ax,mask,color):
         ax.contour(np.arange(-1,w+1),np.arange(-1,h+1),np.pad(mask,1).astype(float),levels=[.5],colors=color,linewidths=.6)
     ax.set_xlim(-.5,mask.shape[1]-.5);ax.set_ylim(mask.shape[0]-.5,-.5)
 
-def _edit(image, boundary, initial, *, sample, kind, display_limits):
+def _edit(image, boundary, initial, *, sample, kind, display_limits, selectable_domain=None):
     if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         raise RuntimeError('OpenCV requires a desktop display. Run locally or use manual_mode=load/none.')
     return edit_spatial_exclusions(image,starting_mask=initial,return_shapes=True,
-        selectable_mask=boundary if kind=='exclude' else None,boundary_mask=boundary,
+        selectable_mask=selectable_domain if selectable_domain is not None else (boundary if kind=='exclude' else None),boundary_mask=boundary,
         display_limits=display_limits,edit_color=(0,0,255) if kind=='exclude' else (0,255,255),
         undo_limit=20,title=f'{sample} — MIR 1650 {kind}')
+
+# Keys in both legacy notebook and package W1 metadata.
+_RECIPE_KEYS = {
+    'tissue_method':'method','tissue_polarity':'polarity',
+    'normalization_percentiles':'normalization_percentiles',
+    'smooth_sigma_um':'smooth_sigma_um','min_component_area_um2':'min_component_area_um2',
+    'closing_radius_um':'closing_radius_um','max_hole_area_um2':'max_hole_area_um2',
+    'keep_largest_tissue_component':'keep_largest','border_exclusion_um':'border_um',
+}
+
+
+def _revision_inputs(c, ref, image, source_hash):
+    """Check that the parent mask and metadata really belong to this MIR image."""
+    paths=c['paths']; old_path=paths['existing_tissue_mask_nrrd']
+    meta_path=paths['existing_tissue_metadata_json']
+    mask_hash=sha256(old_path); meta_hash=sha256(meta_path)
+    old=json.loads(meta_path.read_text(encoding='utf-8'))
+    if old.get('status')!='success' or old.get('sample')!=c['sample_name']:
+        raise ValueError('Previous W1 metadata status/sample mismatch')
+    if old.get('source_image_sha256')!=source_hash:
+        raise ValueError('Previous W1 source image hash mismatch; use the original NRRD')
+    if old.get('mask_sha256')!=mask_hash:
+        raise ValueError('Previous W1 mask hash mismatch')
+    if old.get('geometry',{}).get('unit')!='mm':
+        raise ValueError('Previous W1 metadata must use mm geometry')
+    g=old['geometry']
+    if tuple(g['shape_yx'])!=image.shape or tuple(g['native_shape'])!=tuple(reversed(ref.GetSize())):
+        raise ValueError('Previous W1 geometry shape mismatch')
+    for key,actual in [('spacing',ref.GetSpacing()),('origin',ref.GetOrigin()),('direction',ref.GetDirection())]:
+        np.testing.assert_allclose(g[key],actual,rtol=0,atol=1e-6,err_msg=f'Previous W1 {key} mismatch')
+    previous=_read_mask(old_path,ref,image.shape)
+    if not previous.any() or int(previous.sum())!=old['counts']['final']:
+        raise ValueError('Previous W1 mask is empty or pixel count mismatch')
+    if np.any(previous&~np.isfinite(image)):
+        raise ValueError('Previous W1 contains nonfinite reference pixels')
+    p={key:old[field] for key,field in _RECIPE_KEYS.items()}
+    p['manual_normalized_threshold']=float(old['normalized_threshold'])
+    if not np.isfinite(p['border_exclusion_um']) or p['border_exclusion_um']<0:
+        raise ValueError('Invalid previous border')
+    return previous,old,p,mask_hash,meta_hash
+
+
+def _revision_masks(c, ref, image, previous, old, p, sx, sy):
+    """Keep prior decisions. Recover a conservative restoration domain only if needed."""
+    o=c['options'];paths=c['paths'];sample=c['sample_name'];mode=o['manual_mode']
+    _,finite,limits=normalize_mir(image,p['normalization_percentiles'])
+    domain=previous.copy();shapes={}
+    additions=np.zeros_like(previous)
+    if mode!='none' and o['manual_additions']:
+        _,_,_,automatic,threshold,_=automatic_tissue(image,sx,sy,p)
+        # Recomputed automatic tissue must agree with the original detection.
+        original_count=old.get('original_automatic_pixels',old['counts'].get('automatic'))
+        if original_count is None or int(automatic.sum())!=int(original_count) or not np.isclose(threshold,old['normalized_threshold'],atol=1e-10,rtol=0):
+            raise ValueError('Cannot verify original automatic tissue; disable manual_additions to edit exclusions only')
+        permitted,_=remove_border(automatic,p['border_exclusion_um'],sx,sy)
+        # Erosion of automatic tissue is a subset of erosion after original manual
+        # additions. Never erode the curated previous mask (would grow all holes).
+        domain=(permitted|previous)&finite
+        restore_domain=domain&~previous
+        additions=_read_mask(paths['manual_additions_nrrd'],ref,image.shape)&restore_domain
+        if mode=='opencv' and restore_domain.any():
+            additions,shapes['add']=_edit(image,previous,additions,sample=sample,kind='add',
+                                          display_limits=limits,selectable_domain=domain)
+        additions=np.asarray(additions,bool)&restore_domain
+    augmented=previous|additions
+    exclusions=np.zeros_like(previous)
+    if mode!='none' and o['manual_exclusions']:
+        exclusions=_read_mask(paths['manual_exclusions_nrrd'],ref,image.shape)&augmented
+        if mode=='opencv':
+            exclusions,shapes['exclude']=_edit(image,augmented,exclusions,sample=sample,kind='exclude',display_limits=limits)
+    exclusions=np.asarray(exclusions,bool)&augmented
+    eligible=augmented&~exclusions&finite
+    if not eligible.any():raise ValueError('No finite tissue remains after manual exclusion')
+    added=eligible&~previous;removed=previous&~eligible
+    return eligible,added,removed,domain,shapes,limits
+
+
+def _run_revision(c, ref, image, source_hash, sx, sy):
+    import SimpleITK as sitk
+    from PIL import Image
+    import matplotlib.pyplot as plt
+    paths=c['paths'];out=paths['output_dir'];o=c['options'];sample=c['sample_name']
+    previous,old,p,mask_hash,meta_hash=_revision_inputs(c,ref,image,source_hash)
+    eligible,added,removed,domain,shapes,limits=_revision_masks(c,ref,image,previous,old,p,sx,sy)
+    # Reject concurrent changes, including changes made while an editor was open.
+    for path,expected in [(paths['mir_reference_nrrd'],source_hash),(paths['existing_tissue_mask_nrrd'],mask_hash),
+                          (paths['existing_tissue_metadata_json'],meta_hash)]:
+        if sha256(path)!=expected:raise RuntimeError(f'Input changed during revision: {path}')
+    pixel_area=float(sx*sy)
+    counts={'previous':int(previous.sum()),'additional':int(added.sum()),
+            'manual_removed':int(removed.sum()),'final':int(eligible.sum())}
+    assert counts['previous']+counts['additional']-counts['manual_removed']==counts['final']
+    out.parent.mkdir(parents=True,exist_ok=True)
+    tmp=Path(tempfile.mkdtemp(prefix=f'.{out.name}_pending_',dir=out.parent))
+    try:
+        name='MIR_final_eligible_tissue.nrrd'
+        sitk.WriteImage(mask_image(eligible,ref),str(tmp/name),True)
+        Image.fromarray(eligible.astype(np.uint8)*255).save(tmp/'MIR_final_eligible_tissue.png')
+        if o['save_intermediate_files']:
+            for key,mask in {'previous_tissue':previous,'manual_additions':added,
+                             'manual_exclusions':removed,'revision_allowed_domain':domain}.items():
+                sitk.WriteImage(mask_image(mask,ref),str(tmp/f'MIR_{key}.nrrd'),True)
+        fig,axs=plt.subplots(2,3,figsize=(15,10),layout='constrained')
+        _panel(axs[0,0],image,'A  MIR 1650 cm⁻¹',limits)
+        _panel(axs[0,1],image,f'B  Previous tissue | {previous.sum()*pixel_area/1e6:.4f} mm²',limits);_contour(axs[0,1],previous,'cyan')
+        _panel(axs[0,2],image,'C  Allowed editing domain',limits);_contour(axs[0,2],domain,'lime')
+        _panel(axs[1,0],image,f'D  Restored tissue | {added.sum()*pixel_area/1e6:.4f} mm²',limits);_contour(axs[1,0],added,'gold')
+        _panel(axs[1,1],image,f'E  Removed tissue | {removed.sum()*pixel_area/1e6:.4f} mm²',limits);_contour(axs[1,1],removed,'red')
+        _panel(axs[1,2],image,f'F  Final tissue (cyan) | {eligible.sum()*pixel_area/1e6:.4f} mm²',limits);_contour(axs[1,2],eligible,'cyan')
+        fig.suptitle(f'{sample} | MIR-only tissue revision')
+        try:
+            fig.savefig(tmp/'MIR_tissue_QC.png',dpi=o['dpi'],bbox_inches='tight',facecolor='white')
+            if o['show_figures']:plt.show()
+        finally:plt.close(fig)
+        meta={'status':'success','sample':sample,'source_image':str(paths['mir_reference_nrrd']),
+              'source_image_sha256':source_hash,'geometry':old['geometry'],
+              **{field:p[key] for key,field in _RECIPE_KEYS.items()},
+              'normalized_threshold':old['normalized_threshold'],
+              'original_automatic_pixels':old.get('original_automatic_pixels',old['counts'].get('automatic')),
+              'processing_mode':'edit_existing','manual_mode':o['manual_mode'],
+              'draw_additions':o['manual_additions'],'draw_exclusions':o['manual_exclusions'],
+              'opencv_shapes':shapes,'processing_order':['previous_final_mask','restore_within_verified_original_interior','manual_exclusion','finite_image_check'],
+              'border_include_manual_exclusions':False,'manual_exclusions_clipped_to_after_border':True,
+              'previous_mask_file':str(paths['existing_tissue_mask_nrrd']),'previous_mask_sha256':mask_hash,
+              'previous_metadata_file':str(paths['existing_tissue_metadata_json']),'previous_metadata_sha256':meta_hash,
+              'loaded_additions_file':str(paths['manual_additions_nrrd']) if paths['manual_additions_nrrd'] else None,
+              'loaded_exclusions_file':str(paths['manual_exclusions_nrrd']) if paths['manual_exclusions_nrrd'] else None,
+              'counts':counts,'final_tissue_area_mm2':counts['final']*pixel_area/1e6,
+              'mask_file':str(out/name),'mask_sha256':sha256(tmp/name),'spectral_validity_checked':False}
+        (tmp/'tissue_preparation.json').write_text(json.dumps(meta,indent=2,allow_nan=False),encoding='utf-8')
+        if out.exists():raise FileExistsError(out)
+        tmp.rename(out)
+    except BaseException:
+        shutil.rmtree(tmp,ignore_errors=True)
+        raise
+    print(f'{sample}: {counts["previous"]:,} previous | +{counts["additional"]:,} restored | -{counts["manual_removed"]:,} removed | {counts["final"]:,} final pixels')
+    print(f'Final tissue: {meta["final_tissue_area_mm2"]:.4f} mm² | Output: {out}')
+    return {'output_dir':str(out),**meta}
+
 
 def run_section(config_json):
     import SimpleITK as sitk
@@ -199,6 +342,8 @@ def run_section(config_json):
     D=direction.reshape(ref.GetDimension(),ref.GetDimension())
     np.testing.assert_allclose(D.T@D,np.eye(ref.GetDimension()),rtol=0,atol=1e-5)
     sx,sy=spacing[:2]*1000.;pixel_area=float(sx*sy)
+    if o['processing_mode']=='edit_existing':
+        return _run_revision(c,ref,image,source_hash,sx,sy)
     _,_,thresholded,automatic,threshold_value,limits=automatic_tissue(image,sx,sy,p)
     if o['show_figures']:
         fig,axes=plt.subplots(1,2,figsize=(10,7),layout='constrained')
@@ -245,7 +390,7 @@ def run_section(config_json):
             fig.savefig(tmp/'MIR_tissue_QC.png',dpi=o['dpi'],bbox_inches='tight',facecolor='white')
             if o['show_figures']:plt.show()
         finally:plt.close(fig)
-        meta={'status':'success','sample':sample,'source_image':str(source),'source_image_sha256':source_hash,
+        meta={'status':'success','processing_mode':'new','sample':sample,'source_image':str(source),'source_image_sha256':source_hash,
               'geometry':{'shape_yx':list(image.shape),'native_shape':list(native_shape),'spacing':spacing.tolist(),'origin':origin.tolist(),'direction':direction.tolist(),'unit':'mm','spacing_xy_um':[float(sx),float(sy)]},
               'method':p['tissue_method'],'polarity':p['tissue_polarity'],'normalization_percentiles':p['normalization_percentiles'],'normalized_threshold':threshold_value,
               'smooth_sigma_um':p['smooth_sigma_um'],'min_component_area_um2':p['min_component_area_um2'],'closing_radius_um':p['closing_radius_um'],'max_hole_area_um2':p['max_hole_area_um2'],'keep_largest':p['keep_largest_tissue_component'],'manual_mode':mode,'draw_additions':o['manual_additions'],'draw_exclusions':o['manual_exclusions'],'opencv_shapes':shapes,'loaded_additions_file':str(paths['manual_additions_nrrd']) if paths['manual_additions_nrrd'] else None,'loaded_exclusions_file':str(paths['manual_exclusions_nrrd']) if paths['manual_exclusions_nrrd'] else None,

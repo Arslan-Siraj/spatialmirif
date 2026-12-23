@@ -91,3 +91,65 @@ def test_editor_locks_outside_and_clips_crossing_shapes(monkeypatch):
     cv.events=['q']
     with pytest.raises(RuntimeError):
         edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.))
+
+
+def test_revision_without_intermediates_preserves_parent_and_border(tmp_path,monkeypatch):
+    from importlib import import_module
+    w1=import_module('spatialmirif.workflows.MIRPredictions.MIRTissuePreparation')
+    monkeypatch.setenv('MPLBACKEND','Agg')
+    yy,xx=np.ogrid[:60,:80]
+    tissue=((yy-30)/23)**2+((xx-40)/30)**2<=1
+    image=(.02+.8*tissue+.01*np.random.default_rng(42).random(tissue.shape)).astype(np.float32)
+    ref=sitk.GetImageFromArray(image[None]);ref.SetSpacing((.004,.004,.01))
+    ref.SetOrigin((14.,3.,0.))
+    sitk.WriteImage(ref,str(tmp_path/'mir.nrrd'))
+    def save_mask(name,mask):
+        im=sitk.GetImageFromArray(mask[None].astype(np.uint8));im.CopyInformation(ref)
+        sitk.WriteImage(im,str(tmp_path/name))
+    def run(cfg):
+        p=tmp_path/'config.json';p.write_text(json.dumps(cfg));return w1.run_section(p)
+    hole=np.zeros_like(tissue);hole[27:33,37:43]=True
+    save_mask('hole.nrrd',hole)
+    cfg={'$schema_version':1,'sample_name':'synthetic',
+         'paths':{'mir_reference_nrrd':'mir.nrrd','output_dir':'original','manual_exclusions_nrrd':'hole.nrrd'},
+         'parameters':{'border_exclusion_um':12.,'min_component_area_um2':100.},
+         'options':{'manual_mode':'load','show_figures':False,'dpi':50}}
+    parent=run(cfg)
+    previous=sitk.GetArrayFromImage(sitk.ReadImage(parent['mask_file']))[0].astype(bool)
+    old_hash=parent['mask_sha256']
+    removal=np.zeros_like(tissue);removal[35:38,40:44]=True
+    save_mask('remove.nrrd',removal)
+    cfg['paths']={'mir_reference_nrrd':'mir.nrrd','output_dir':'revision',
+                   'existing_tissue_mask_nrrd':'original/MIR_final_eligible_tissue.nrrd',
+                   'existing_tissue_metadata_json':'original/tissue_preparation.json',
+                   'manual_exclusions_nrrd':'remove.nrrd'}
+    cfg['options']['processing_mode']='edit_existing'
+    cfg['parameters']['border_exclusion_um']=999. # ignored deliberately
+    original_auto=w1.automatic_tissue
+    def forbidden(*args):raise AssertionError('Exclusion-only revision must not rerun detection')
+    monkeypatch.setattr(w1,'automatic_tissue',forbidden)
+    revised=run(cfg)
+    actual=sitk.GetArrayFromImage(sitk.ReadImage(revised['mask_file']))[0].astype(bool)
+    np.testing.assert_array_equal(actual,previous&~removal)
+    assert revised['border_um']==12.
+    assert w1.sha256(parent['mask_file'])==old_hash
+    assert len(list((tmp_path/'revision').iterdir()))==4
+    # Second revision: restore a hole, while a full-image seed cannot add background.
+    monkeypatch.setattr(w1,'automatic_tissue',original_auto)
+    save_mask('restore.nrrd',np.ones_like(tissue))
+    cfg['paths'].update(output_dir='restored',existing_tissue_mask_nrrd='revision/MIR_final_eligible_tissue.nrrd',
+        existing_tissue_metadata_json='revision/tissue_preparation.json',manual_exclusions_nrrd=None,
+        manual_additions_nrrd='restore.nrrd')
+    cfg['options'].update(manual_additions=True,manual_exclusions=False)
+    final=run(cfg)
+    restored=sitk.GetArrayFromImage(sitk.ReadImage(final['mask_file']))[0].astype(bool)
+    p={**w1.PARAMETER_DEFAULTS,'border_exclusion_um':12.,'min_component_area_um2':100.}
+    allowed,_=w1.remove_border(original_auto(image,4.,4.,p)[3],12.,4.,4.)
+    np.testing.assert_array_equal(restored,allowed|actual)
+    assert restored[30,40] and not restored[0,0]
+    assert final['counts']['previous']+final['counts']['additional']-final['counts']['manual_removed']==final['counts']['final']
+    # Incorrect previous mask hash must stop before creating output.
+    cfg['paths']['output_dir']='bad'
+    cfg['paths']['existing_tissue_mask_nrrd']='original/MIR_final_eligible_tissue.nrrd'
+    with pytest.raises(ValueError,match='hash mismatch'):run(cfg)
+    assert not (tmp_path/'bad').exists()

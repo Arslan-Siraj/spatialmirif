@@ -10,6 +10,9 @@
   "paths": {
     // Native scalar MIR reference NRRD, typically 1650 cm⁻¹; 2D/singleton-z, spacing in mm.
     "mir_reference_nrrd": "./example/MIR_1650.nrrd",
+    // Existing W1 final mask and metadata (required only for edit_existing).
+    "existing_tissue_mask_nrrd": null,
+    "existing_tissue_metadata_json": null,
     // Fresh output directory; must not already exist.
     "output_dir": "./example/MIR1650_tissue_detection",
     // Optional native-grid binary addition mask or OpenCV seed; null if unused.
@@ -17,7 +20,7 @@
     // Optional native-grid binary exclusion mask or OpenCV seed; null if unused.
     "manual_exclusions_nrrd": null
   },
-  // Physical tissue detection and cleanup parameters.
+  // Physical tissue detection and cleanup parameters (new mode only; revision uses previous metadata).
   "parameters": {
     // Automatic threshold: "otsu" or "manual_normalized_threshold".
     "tissue_method": "otsu",
@@ -42,13 +45,15 @@
   },
   // Manual editing and output controls.
   "options": {
+    // "new" starts from scratch; "edit_existing" modifies the previous final mask.
+    "processing_mode": "new",
     // "opencv" for desktop editing, "load" for supplied binary masks, "none" for no edits.
     "manual_mode": "opencv",
-    // Enable adding tissue before border exclusion; load mode needs an additions file.
+    // New: add before border exclusion. Edit existing: restore only verified interior tissue.
     "manual_additions": false,
     // Enable exclusions after border removal; load mode needs an exclusion file.
     "manual_exclusions": true,
-    // Save automatic tissue, additions, manual exclusions and border masks as NRRDs.
+    // Save optional intermediate NRRDs (new: stages; edit existing: previous/delta/domain).
     "save_intermediate_files": false,
     // Display figures interactively in addition to writing them; false on headless systems.
     "show_figures": false,
