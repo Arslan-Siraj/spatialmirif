@@ -1,332 +1,314 @@
 # MIR prediction workflows
 
-MIR-only deployment and analysis of new tissue sections, independent of IF images,
-IF annotations, training patches, and evaluation reports. Training is outside
-this workflow family. Existing IF-based workflows remain available separately.
+A reproducible, MIR-only workflow for applying pretrained segmentation models to tissue sections, inspecting predicted plaque spectra, and generating candidate regions for laser microdissection (LMD).
 
-| Workflow | Purpose | Status |
-| --- | --- | --- |
-| W1 | MIR tissue preparation | Implemented |
-| W2 | Whole-tissue pretrained model inference and reusable probability reconstruction | Implemented |
-| W3 | Whole-section and tile-level predicted plaque spectral analysis | Implemented |
-| W4 | LMD extraction mask generation | Implemented |
+No immunofluorescence (IF) image, IF annotation, training dataset or evaluation report is required. Model training is performed separately. The [IF-guided dataset preparation workflows](../README.md) remain available for constructing training datasets.
+
+## Workflow overview
+
+| No. | Workflow | Purpose | Annotated configuration |
+| --- | --- | --- | --- |
+| 1 | [MIRTissuePreparation](#w1--mir-tissue-preparation) | Detect and curate eligible tissue on the native MIR grid | [JSONC](../configs/config_MIR_tissue_preparation.jsonc) |
+| 2 | [MIRWholeTissuePrediction](#w2--mir-whole-tissue-prediction) | Apply a pretrained model and reconstruct whole-section probabilities | [JSONC](../configs/config_MIR_whole_tissue_prediction.jsonc) |
+| 3 (optional) | [MIRPlaqueTileAnalysis](#w3--mir-plaque-tile-analysis-optional) | Inspect predicted objects and their spectral properties | [JSONC](../configs/config_MIR_plaque_tile_analysis.jsonc) |
+| 4 | [MIRLMDExtractionMask](#w4--mir-lmd-extraction-mask) | Generate native-grid candidate masks for LMD | [JSONC](../configs/config_MIR_LMD_extraction_mask.jsonc) |
+
+```mermaid
+flowchart TD
+    A["Native MIR reference image (1650 cm⁻¹, NRRD)"] --> W1["1. MIR tissue preparation"]
+    W1 --> T["Final eligible tissue mask + metadata"]
+    R["Original MIR Zarr + acquisition INFO"] --> W2["2. MIR whole-tissue prediction"]
+    M["Pretrained model + checkpoints + training spectral metadata"] --> W2
+    T --> W2
+    W2 --> P["Reusable patch probabilities + coordinates + spectral cache"]
+    P --> C["Whole-section reconstruction: Mean / Hann / Max"]
+    C --> O["Probability maps + MIR ratio image + metadata"]
+    T --> W4["4. MIR LMD extraction mask"]
+    P -->|Spectral cache and valid-pixel masks| W4
+    O -->|Hann probability map| W4
+    T -.-> W3["3. MIR plaque tile analysis (optional)"]
+    P -. Spectral cache and valid-pixel masks .-> W3
+    O -. Selected probability map .-> W3
+    W3 --> S["Whole-section and tile spectral reports"]
+    W4 --> L["Filtered plaque mask + final LMD mask + QC figures"]
+    classDef optional stroke-dasharray: 6 4
+    class W3,S optional
+```
+
+**W3 is optional.** For LMD mask generation, the required sequence is **W1 → W2 → W4**. W3 and W4 independently consume the completed W1/W2 files; neither requires the other to run.
+
+[Getting started](#getting-started) · [Run the workflows](#run-the-workflows) · [Reconstruction and reruns](#reconstruction-and-reruns) · [Interpretation and limitations](#interpretation-and-limitations)
+
+## Getting started
+
+Install SpatialMIRIF from the repository root:
+
+```bash
+python -m pip install -e .
+```
+
+- W1 manual OpenCV annotation requires a desktop display and the optional segmentation dependencies: `python -m pip install -e ".[segmentation]"`. Use loaded masks or automatic-only mode on a headless server.
+- W2 inference requires PyTorch compatible with the selected CPU/CUDA environment and the preprocessing dependencies, including joblib and tqdm. Choose `device: "cpu"` if CUDA is unavailable. W2 reconstruction of a completed archive does not require PyTorch.
+- W3 and W4 use the saved probability images and memory-mapped spectral cache; neither loads the neural network.
+
+Copy the annotated JSONC templates to a private configuration directory and replace the example paths. Use the same `sample_name` throughout. All relative paths resolve from the configuration file's directory. Standard JSON is supported as well; metadata and status files written by the workflows are standard JSON.
+
+Supply individual input files from the same section/run. No workflow automatically chooses the most recent reconstruction. Each execution creates new outputs rather than overwriting completed results. W1 requires a fresh `output_dir`; W2–W4 create settings-named and timestamped subdirectories.
 
 ## W1 — MIR tissue preparation
 
-Input: one scalar MIR 1650 cm⁻¹ image in NRRD format, with native 2D or singleton-z
-geometry, physical spacing in millimetres. No hyperspectral Zarr, INFO file, IF
-image, model or GPU is needed. The output is a spatial eligibility mask, not a
-guarantee that every retained spectrum is measured or valid. W2 must perform
-spectral validity checks.
+[Python implementation](MIRTissuePreparation.py) · [Annotated configuration](../configs/config_MIR_tissue_preparation.jsonc)
 
-Processing order:
+### Description
 
-1. Otsu (or configurable normalized intensity threshold) on the MIR image,
-   physical Gaussian smoothing, component-area removal, closing and hole filling.
-2. Optional manual additions.
-3. Physical border exclusion (default 30 µm; adjustable), including image edges.
-4. OpenCV manual exclusion on the remaining tissue. Dark red is locked exterior;
-   bright red is manual exclusion, green is the eligible boundary. Undo/reset
-   cannot modify the fixed border. Shapes crossing it are clipped.
-5. Reject nonfinite image pixels and save the final mask with the original geometry.
+Creates a spatial mask of tissue eligible for subsequent inference:
 
-Copy the [configuration template](../configs/config_MIR_tissue_preparation.jsonc)
-and supply actual paths. Relative paths resolve relative to the config file.
-Use a fresh output directory; the workflow refuses to overwrite an existing
-directory. Cancelling annotation does not publish an output.
+1. Normalize the MIR reference image, smooth in physical units, apply Otsu or a manual normalized threshold, remove small components, close gaps and fill small holes.
+2. Apply optional manual tissue additions.
+3. Exclude the tissue border (default 30 µm), including image edges.
+4. Apply manual exclusions inside the remaining allowed tissue; the outside/border is locked and cannot be selected in the exclusion editor.
+5. Reject nonfinite reference-image pixels and preserve native image geometry.
 
-From the repository root, with the package installed:
+### Input and output files
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRTissuePreparation --config-json spatialmirif/workflows/configs/config_MIR_tissue_preparation.jsonc --check-inputs
+| Input configuration key | Source and role |
+| --- | --- |
+| `mir_reference_nrrd` | Scalar native MIR image, typically 1650 cm⁻¹; 2D or singleton-z, spatial spacing in mm |
+| `manual_additions_nrrd`, `manual_exclusions_nrrd` | Optional native-grid binary masks for loading or initializing the editor |
+| `output_dir` | New destination directory |
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRTissuePreparation --config-json spatialmirif/workflows/configs/config_MIR_tissue_preparation.jsonc
+| Output file | Downstream use |
+| --- | --- |
+| `MIR_final_eligible_tissue.nrrd` | Final binary tissue eligibility mask for W2–W4 |
+| `tissue_preparation.json` | Geometry, parameters, counts, area and source/mask hashes |
+| `MIR_final_eligible_tissue.png` | Binary mask preview |
+| `MIR_tissue_QC.png` | Six-panel tissue preparation QC |
+| Optional intermediate NRRDs | Automatic mask, additions, manual exclusions and excluded border |
 
-Python API:
-
-    from spatialmirif.workflows.MIRPredictions.MIRTissuePreparation import MIRTissuePreparation
-    result = MIRTissuePreparation.RunFromConfig("config_MIR_tissue_preparation.jsonc")
+The W1 mask is a spatial eligibility mask, not a spectral validity mask. W2 verifies measured and valid spectra. Do not apply W1 border exclusion again during post-prediction analysis.
 
 ### Manual editing
 
-Install the optional GUI dependency with `pip install -e ".[segmentation]"`
-from the repository root. OpenCV needs a local desktop display, not a
-headless Jupyter server. F freehand, B box, P polygon, H pan, wheel/+/- zoom,
-middle-drag pan, 0 fit, right-click/Enter close polygon, U undo, R reset,
-S save, Q/Esc cancel. S with no drawing continues without manual exclusions.
-
-Use `manual_mode: "load"` with explicit binary, native-grid NRRDs for the
-enabled additions/exclusions in noninteractive runs; use `"none"` to skip
-manual editing completely. Optional pre-existing masks can also seed the
-OpenCV editor.
-
-### Outputs
-
-| File | Meaning |
-| --- | --- |
-| MIR_final_eligible_tissue.nrrd | Binary 0/1 mask on input physical grid |
-| MIR_final_eligible_tissue.png | Native-resolution binary 0/255 preview |
-| MIR_tissue_QC.png | Six-panel image-processing QC |
-| tissue_preparation.json | Source/mask hashes, geometry, settings, annotation shapes, counts and area |
-
-The optional intermediate-mask flag also saves automatic tissue, additions,
-manual exclusions, and excluded border NRRDs. By default only the four files
-above are produced. W2 should consume the final NRRD and JSON along with the
-original raw acquisition and pretrained model. No further border exclusion
-should be applied by W2 or W3.
+Set `manual_mode` to `opencv` to edit interactively; `load` to supply binary NRRDs for the enabled edits; or `none` for automatic-only processing. OpenCV controls: **F** freehand, **B** box, **P** polygon, **H** pan, wheel/+/- zoom, middle-drag pan, **0** fit, right-click/Enter close polygon, **U** undo, **R** reset, **S** save, **Q/Esc** cancel. Cancellation does not publish an output.
 
 ## W2 — MIR whole-tissue prediction
 
-W2 consumes the W1 binary NRRD and JSON, raw MIR Zarr/INFO and 1650 NRRD,
-trusted pretrained Python model definition, model wavenumber array and model
-checkpoint files. No IF, training patches, labels or evaluation reports are
-required. It also consumes the **original training W5 preprocessing_parameters.json**:
-the recipe is part of the model input contract. Do not select settings based on
-the sample being predicted. The checkpoint mean/std is applied after spectral
-processing, separately for each model.
+[Python implementation](MIRWholeTissuePrediction.py) · [Annotated configuration](../configs/config_MIR_whole_tissue_prediction.jsonc)
 
-The current implementation supports AsLS or None, followed by SavitzkyGolay or
-None, with float32 intermediate representation. Unknown recipes are rejected.
-For the existing Capsule run the original W5 parameters are AsLS lam=100000,
-p=0.01, niter=20; SG window=7, polyorder=2, mode=interp. W2 reads these from
-the metadata rather than hard-coding them. A metadata hash is recorded; if
-the checkpoint has a preprocessing_metadata_sha256 field, it must match.
-Legacy checkpoints may not bind a metadata hash, so the operator must supply
-the verified original training recipe. For new model exports, record this hash
-and package the recipe, wavenumbers, architecture and checkpoint together.
-Only trusted Python model code and checkpoint files may be loaded.
+### Description
 
-Copy [config_MIR_whole_tissue_prediction.jsonc](../configs/config_MIR_whole_tissue_prediction.jsonc).
-Install PyTorch for the actual CPU/CUDA environment and joblib/tqdm (for example
-`python -m pip install joblib tqdm`). W1 does not require PyTorch.
-Set trusted_model_files=true only for verified files you control.
+Applies one or more trusted pretrained checkpoints to a new MIR section. Lazy reads cover only required measured patch context; independent spectra are preprocessed in parallel, standardized using the corresponding checkpoint statistics, and passed to the model. Unavailable context is represented by standardized zero; excluded or invalid tissue is never reported as a predicted pixel.
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction --config-json config.jsonc --check-inputs
-    python -m spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction --config-json config.jsonc
+The model input contract is defined by the trained architecture, patch size, wavenumber axis, channel count, pixel spacing and the **original training spectral preprocessing recipe**. W2 supports AsLS or no baseline correction, followed by Savitzky–Golay or no smoothing (float32). Supply the verified training recipe, not a recipe selected on the new sample. A recipe hash is recorded and checked against the checkpoint when available. Legacy checkpoints without that field require operator verification. Load only model code/checkpoints you trust.
 
-Python API:
+### Input files
 
-    from spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction import MIRWholeTissuePrediction
-    result = MIRWholeTissuePrediction.RunFromConfig("config.jsonc")
+| Configuration key | Source and role |
+| --- | --- |
+| `mir_zarr`, `mir_info`, `mir_reference_nrrd` | Original hyperspectral acquisition, acquisition metadata and native reference image |
+| `tissue_mask_nrrd`, `tissue_metadata_json` | Completed W1 mask and metadata |
+| `model_definition_py` | Trusted Python architecture |
+| `model_wavenumbers_npy` | Exact model spectral axis (cm⁻¹) |
+| `preprocessing_metadata_json` | Verified training preprocessing recipe in JSON format |
+| `checkpoints` | Explicit list of trusted trained model files with normalization statistics |
+| `output_root` | Destination for the prediction archive |
 
-Use the same SpatialMIRIF lazy GetCube API, only occupied Dask chunks,
-parallel independent CPU preprocessing, and GPU patch inference as the tested
-30g notebook. Missing measured patch context is standardized zero; excluded
-pixels never become eligible predicted output. Mean/Hann/Max use the same
-saved unthresholded per-fold patch probabilities. No old cache is reused.
+The example configuration is for a 16 × 16-pixel model with 213 spectral channels and an 8-pixel stride. Adapt these to the model, not vice versa. A 16-pixel patch at stride 8 has 8-pixel overlap. Keep `keep_preprocessed_cache: true` if W3 or W4 will be used.
 
-The fresh archive stores model/recipe provenance, patch scores and coordinates,
-native reference, valid context and eligible mask, wavenumber array, optional
-full-grid preprocessed cache, full measured-field ratio and ROI ratio maps.
-Only a finalized archive with matching manifest is reconstructed. The ratio
-uses the previous raw-offset formula (mean(1626,1630,1634) - offset) /
-(A1466 - offset), not the simple absorbance ratio. The full-field display is
-not an expansion of the prediction domain; all outlines remain in W1 eligible
-measured tissue. Contrast is fixed across all three strategies.
+### Reconstruction
 
-### Reconstruction outputs
+For each eligible MIR pixel, all overlapping patch probabilities are combined. Mean and Hann aggregate folds with equal weight; Max supports both ensemble-before-maximum and maximum-before-ensemble.
 
-Each settings-named reconstruction directory contains the separate standalone
-MIR ratio PDF/PNG, individual Mean, Hann and Max ratio PDFs/PNGs with cyan
-filtered plaque outlines and retained area/count, a combined probability/ratio
-comparison PDF/PNG, native-grid ratio/probability/threshold/filtered NRRDs,
-summary CSV and settings/status JSON. Equivalent-radius filtering defaults
-to 5 µm at P >= 0.80; change these in the reconstruction configuration.
+| Method | Spatial aggregation |
+| --- | --- |
+| Mean | Uniform average of overlapping predictions |
+| Hann | Weighted average with greater influence towards patch centers |
+| Max | Maximum overlapping prediction, with configurable ensemble order |
 
-### Reconstruct an existing archive (no model, GPU or preprocessing)
+Hann weights are
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction --config-json config.jsonc --reconstruct-archive /path/to/complete_archive
+```text
+w(i,j) = max(h(i) × h(j), hann_floor)^hann_alpha
+P(x,y) = sum(w × patch_probability) / sum(w)
+```
 
-    result = MIRWholeTissuePrediction.ReconstructFromConfig("/path/to/complete_archive", "config.jsonc")
+where `h` is the discrete one-dimensional Hann window. Alpha 0 gives uniform weights, 0.5 gives softer Hann weighting, 1 gives the floored standard Hann, and values above 1 strengthen center weighting. The default floor of 0.001 prevents zero edge contributions.
 
-Older 30g archives contain only the eligible-domain ratio. W2 can recover a
-full measured-field display by lazily reading only four source bands and
-checking equality with the archived ROI ratio. If the original raw paths are
-unavailable, it displays the existing ROI ratio with a clear fallback message.
-New archives include the measured-field ratio for the full-section figures. To avoid
-changing existing results, each reconstruction creates a new directory.
+After reconstruction, the default probability threshold is 0.80 and the minimum equivalent plaque radius is 5 µm (area πr²); W2 uses 8-connected objects. These settings are examples, not universal biological detection thresholds.
 
-## W3 — MIR plaque tile analysis
+The MIR background is a raw-offset ratio using the nearest measured bands to 1626, 1630, 1634 and 1466 cm⁻¹: `(mean(A1626,A1630,A1634) - offset) / (A1466 - offset)`, where the offset is the maximum finite numerator. The full measured-field display does not enlarge the prediction domain. The same contrast is used across methods.
 
-W3 accepts individual files from W1 and completed W2, not a model or training
-directory. Use the unthresholded `hann_probability.nrrd`, `mean_probability.nrrd`,
-or `max_probability.nrrd` and the matching reconstruction settings/status and
-`MIR_ratio_display.nrrd` from the same reconstruction. The W1 final mask and
-metadata, W2 manifest/status, native reference, eligible and context masks,
-wavenumbers and AsLS+SG cache are explicit inputs. The cache is memory-mapped;
-keep it during W2. W3 needs no IF, raw Zarr, patch probabilities, GPU or model.
-It verifies the W1/W2 status, manifest chain, native grid, masks and available
-archive checksums. W2 does not currently checksum the reconstructed NRRD images
-in its reconstruction settings: supply the matching files from that run.
-W3 records their checksums in its own settings.
+### Important outputs
 
-Copy [the W3 configuration template](../configs/config_MIR_plaque_tile_analysis.jsonc)
-and supply the individual paths. Relative paths resolve from the config file.
+| Prediction archive | Contents |
+| --- | --- |
+| `patch_probabilities.npy`, `tile_coords_yx.npy` | Unthresholded per-fold patch probabilities and native tile positions |
+| `native_reference.nrrd` | Native MIR physical grid |
+| `eligible_tissue_mask_on_MIR.npy`, `context_valid.npy` | Final measured/valid prediction domain and valid spectral context |
+| `wavenumbers_cm1.npy`, `_preprocessed_context_cache.npy` | Spectral axis and optional float32 cache (required by W3/W4) |
+| `MIR_ratio_raw_offset.npy`, `MIR_ratio_full_section_raw_offset.npy` | Eligible-domain and full measured-field ratio maps |
+| `patch_archive_manifest.json`, `run_status.json` | Model/recipe provenance, geometry, archive hashes and completion status |
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRPlaqueTileAnalysis --config-json config_W3.jsonc --check-inputs
+Each **reconstruction** subdirectory contains:
 
-    python -m spatialmirif.workflows.MIRPredictions.MIRPlaqueTileAnalysis --config-json config_W3.jsonc
+- `{method}_probability.nrrd` for the selected methods, plus binary threshold and radius-filtered masks.
+- `MIR_ratio_display.nrrd` and the whole-section ratio figure.
+- Method-specific cyan prediction overlays and a combined comparison (PDF/PNG).
+- `reconstruction_summary.csv`, `reconstruction_settings.json` and `reconstruction_status.json`.
 
-Python API:
+Use the unthresholded probability image for W3/W4 so their threshold and size cutoff can be selected independently. Reconstruction settings currently do not contain checksums for every output NRRD: keep the maps and settings/status from the same completed reconstruction together.
 
-    from spatialmirif.workflows.MIRPredictions.MIRPlaqueTileAnalysis import MIRPlaqueTileAnalysis
-    result = MIRPlaqueTileAnalysis.RunFromConfig("config_W3.jsonc")
-    print(result["output_dir"])
+## W3 — MIR plaque tile analysis (optional)
 
-### Analysis settings
+[Python implementation](MIRPlaqueTileAnalysis.py) · [Annotated configuration](../configs/config_MIR_plaque_tile_analysis.jsonc)
 
-- Default method Hann, threshold 0.80, equivalent radius cutoff 5 µm.
-  Threshold the saved probability map **before** 8-connected whole-section
-  component labeling and radius filtering. Objects crossing tiles retain their
-  original global ID and radius. This permits changing the threshold without W2.
-- Default report tiles: 160 × 160 MIR pixels, at least 5% eligible tissue.
-  `tile_selection` is `random`, `all` or `ids` (see `tiles_to_run`).
-  Random sampling selects one qualifying tile per horizontal left/center/right
-  region, preferring tiles with predictions when available. It does not invent
-  a tile in an empty region. Random seed 42 provides reproducible selection.
-- Ratio image and contrast are inherited from the exact W2 reconstruction.
-  Identical full-section RGB crops are used in each report, with no tile-wise
-  contrast adjustment. The ratio may show the full measured field, but
-  predictions and spectra are confined to the eligible mask.
-- Normalized negative second derivative: negative mean SG second derivative at
-  the nearest measured bands to 1626, 1630 and 1634 cm⁻¹, divided by the positive
-  integrated AsLS+SG absorbance from 1600 to 1700 cm⁻¹. SG derivative window 11,
-  polynomial order 3. No new baseline correction. Nonpositive/invalid
-  denominator gives NaN; pixels outside eligible tissue also remain NaN.
-  The symmetric global display scale is then reused for every tile.
-- Low-score reference disks use the model score, distance and spacing constraints.
-  They are illustrative reference spectra, not experimentally verified negatives.
+### Description
 
-### Optimized processing and lean outputs
+Inspects the predicted plaque objects on the whole section and in selected native MIR tiles. No IF, raw Zarr, model, GPU or training artifacts are needed.
 
-The spectral cache is memory-mapped. Only eligible pixels are gathered for the
-whole-section derivative, in bounded row blocks. For the requested interior
-bands, evaluate the exact Savitzky–Golay derivative coefficients only at those
-channels instead of filtering all spectral channels per pixel. For optional
-edge bands, fall back to SciPy's interpolation-mode filter to preserve edge
-behavior. Full-spectrum derivatives are still calculated for selected tile
-spectra. The Amide I integration, full-object radii, masks, and tile selection
-remain unchanged. A synthetic 100,000-spectrum derivative-kernel benchmark
-tested this interior-band optimization, not end-to-end tissue runtime.
+1. Threshold a saved Mean, Hann or Max probability map and label 8-connected objects on the whole section.
+2. Separate retained objects (equivalent radius ≥ 5 µm by default) from smaller predictions.
+3. Use global object IDs and whole-section radii for objects intersecting a tile; do not re-label clipped objects.
+4. Generate the same full-section ratio and normalized negative-second-derivative color scales for all tile crops.
+5. Calculate group and individual spectra, including optional low-score reference disks. The disks are model-selected references, not verified plaque-free tissue.
 
-Default output controls:
-    "save_pdf": true,
-    "save_png": false,
-    "save_auxiliary_files": false,
-    "save_tile_spectra": true
+### Inputs shared with W4
 
-PDF-only reports avoid duplicated rendering and image files. Keep the two
-retained/small binary NRRDs and the normalized negative derivative NRRD.
-The raw threshold mask can be recovered as their union. The original MIR
-ratio NRRD already exists in W2, so W3 does not duplicate it by default.
-Native RGB display PNGs, duplicate tile-coordinate and tile-summary CSVs,
-and per-tile background-center CSVs are auxiliary; enable
-`save_auxiliary_files` to restore them. Background coordinates are always
-retained in a consolidated CSV with tile IDs. The main tile metrics include
-native bounds, region, selection and background counts. Per-tile spectral
-NPZ arrays are useful for later analysis; turn off `save_tile_spectra` only if
-plots alone are sufficient. Original input files, including the W2 spectral
-cache, are never removed or modified.
+| Configuration key | Source |
+| --- | --- |
+| `tissue_mask_nrrd`, `tissue_metadata_json` | W1 |
+| `probability_nrrd`, `ratio_display_nrrd` | Same completed W2 reconstruction |
+| `reconstruction_settings_json`, `reconstruction_status_json` | Same W2 reconstruction |
+| `prediction_manifest_json`, `prediction_status_json` | W2 archive |
+| `native_reference_nrrd`, `eligible_mask_npy`, `context_valid_npy` | W2 archive |
+| `wavenumbers_npy`, `preprocessed_cache_npy` | W2 archive; cache must have been retained |
+| `output_root` | New parent for analysis results |
+
+Choose the probability file matching the configured method. W4 requires Hann.
+
+### Tile selection and outputs
+
+Default tile size is 160 × 160 MIR pixels with at least 5% eligible tissue. `tile_selection` supports:
+
+- `random`: reproducible sampling across left, center and right regions; one qualifying tile per region by default.
+- `all`: every qualifying tile.
+- `ids`: explicit tile IDs in `tiles_to_run`.
+
+The workflow saves whole-section ratio and derivative cyan overlays, retained/small binary NRRDs, normalized derivative NRRD, global object and tile metrics, and selected tile reports:
+
+1. Group spectra and predicted-object overview.
+2. Individual retained-prediction spectra and object IDs.
+3. Individual small-prediction spectra and object IDs.
+
+Empty object categories produce no individual-object pages. PDF reports, optional PNGs and per-tile spectral NPZ arrays are configurable. The original ratio is reused from W2. Tile counts may include an object in more than one tile and must not be summed as unique plaque counts.
+
+**Skip this workflow when only LMD extraction masks are required.**
+
+## W4 — MIR LMD extraction mask
+
+[Python implementation](MIRLMDExtractionMask.py) · [Annotated configuration](../configs/config_MIR_LMD_extraction_mask.jsonc)
+
+### Description
+
+Creates two binary native-grid masks directly from the W1/W2 files listed above. Use `hann_probability.nrrd`; the expected Hann alpha and floor must match the W2 reconstruction. No W3 outputs are needed.
+
+| Step | Default setting |
+| --- | --- |
+| 1. Binarize reconstructed Hann map | Probability ≥ 0.80 |
+| 2. Initial connected-component filtering | Equivalent radius ≥ 5 µm (area ≥ 78.54 µm²) |
+| 3. Physical dilation | 15 µm |
+| 4. Fill internal holes | Enabled |
+| 5. Physical erosion | 10 µm |
+| 6. Final connected-component filtering | Area ≥ 300 µm² |
+
+W4 defaults to 4-connected foreground and complementary 8-connected hole background, whereas W3 uses 8-connected objects. The masks and counts therefore need not agree exactly. Every morphology stage is restricted to valid eligible tissue; nearby objects may merge. The geometric area of each mask is derived from the native spatial sampling. No shape rejection, laser coordinate transformation or instrument-specific cutting geometry is performed.
 
 ### Outputs
 
-W3 creates a new settings-named and timestamped output folder. Whole-section
-ratio and normalized derivative images carry cyan outlines for retained and
-small predictions. It saves retained/small binary NRRDs, the normalized derivative NRRD, global
-object CSV, tile overview and metrics, and a per-tile folder:
-
-1. Figure 1: retained vs small predicted objects, ratio and derivative maps,
-   group and individual spectra.
-2. Figure 2: individual retained object IDs, maps and full MIR/Amide I spectra.
-3. Figure 3: corresponding individual small objects (omitted if no such object).
-   Figure 2 is likewise omitted if the retained category is empty.
-
-PDF is saved by default; PNG and per-tile spectral NPZ are configurable. Metrics CSVs are saved.
-A settings JSON records provenance, and run_status.json is success only after
-all reports have completed. W3 results are descriptive predictions, not
-biological plaque validation; do not sum tile object counts as unique plaques.
-
-To change Hann alpha or reconstruction method not already saved, return to W2
-reconstruction only. LMD extraction is W4.
-
-## W4 — MIR LMD extraction mask generation
-
-W4 reads the explicit W1 and W2 files directly. The W1 tissue mask and metadata,
-W2 manifest/status, reconstruction settings/status, saved unthresholded Hann
-probability NRRD, ratio display NRRD, native reference, measured eligible and
-context masks, spectral wavenumbers and AsLS+SG cache are required. No IF,
-W3 outputs, raw Zarr, model, patch probabilities, GPU or repeated training or
-preprocessing are needed. The memory-mapped cache and targeted SG derivative
-calculation limit memory use. Expected Hann alpha/floor are validated against
-W2; changing them requires reconstructing the archived patch probabilities in
-W2, not another inference run. The ratio uses W2's contrast and raw-offset
-formula. W2 does not checksum its reconstructed NRRDs in the reconstruction
-settings; choose matching files from one run. W4 records their checksums.
-
-Copy [the W4 configuration template](../configs/config_MIR_LMD_extraction_mask.jsonc)
-and supply the individual paths. Relative paths resolve from the config file.
-
-    python -m spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask --config-json config_W4.jsonc --check-inputs
-
-    python -m spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask --config-json config_W4.jsonc
-
-Python API:
-
-    from spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask import MIRLMDExtractionMask
-    result = MIRLMDExtractionMask.RunFromConfig("config_W4.jsonc")
-    print(result["final_lmd_mask"])
-
-### LMD settings and processing
-
-The default recipe matches the approved W4 notebook:
-
-1. Hann P ≥ 0.80, with expected alpha 0.5 and floor 0.001.
-2. Connected-component equivalent radius ≥ 5 µm (area ≥ π × 5² µm²).
-3. Physical dilation 15 µm, followed by hole filling.
-4. Physical erosion 10 µm.
-5. Final connected area ≥ 300 µm² (equivalent radius ≥ 9.77 µm).
-
-Default foreground connectivity is four-connected, with complementary
-eight-connected hole background, matching the original LMD reference notebook.
-W3 used eight-connected objects, so counts/masks need not be identical.
-Each stage is intersected with W2 valid measured tissue inside W1. Dilation may
-merge neighboring plaques; final extraction regions need not represent
-individual biological plaques. Physical distances account for image spacing.
-No shape-based rejection or instrument-specific laser cut geometry is applied.
-
-The normalized negative second derivative follows the reference W4 method:
-negative mean SG derivative at nearest measured bands 1626, 1630, 1634 cm⁻¹,
-using derivative window 9 and polynomial order 3, divided by integrated
-AsLS+SG absorbance using the nearest measured endpoints to 1600 and 1700 cm⁻¹.
-Signed nonzero area is the W4 reference convention; set
-positive_amide_area_only to true to reject negative integrated absorbance.
-This differs from W3 (window 11, positive area, interpolated integration
-endpoints). Actual measured bands, integration limits and denominator policy
-are recorded in settings. Red and blue show positive and negative derivative
-values respectively, not validated biological identities.
-
-### Lean outputs
-
-A new timestamped folder contains:
-
-- Filtered plaque mask and final LMD mask, native binary NRRDs.
+- Filtered plaque mask and final LMD mask (native binary NRRDs).
 - Normalized negative-second-derivative NRRD.
-- Four individual cyan-overlay PDFs: filtered and final on W2 ratio and on
-  normalized derivative backgrounds. Radius and equivalent area criteria,
-  geometric material area, object count and eligible tissue percentage appear
-  on each figure. Identical contrast is used for the two masks on each background.
-- Combined six-stage black-mask PDF.
-- One settings.json containing completion status, stage statistics, actual
-  settings, input/output SHA-256 checksums (cache hash when recorded by W2)
-  and source paths.
+- Four separate cyan overlay figures: filtered and final masks on the W2 ratio and on normalized derivative images, with geometric material area in mm².
+- Combined six-stage black-mask processing figure.
+- Settings JSON with input/output checksums, parameters, stage statistics and completion status.
 
-The W2 ratio NRRD is not duplicated unless copy_ratio_nrrd is true. Set
-save_png to true for additional PNG figures and save_stage_masks to true
-for intermediate binary masks. Neither is required by default. Display
-rotation never changes native NRRD geometry. The workflow re-reads written
-NRRDs and checks shape, spacing, origin, direction and pixel values.
+PDFs are saved by default; PNGs, intermediate stage masks and a copy of the W2 ratio NRRD are optional. Rotation applies to display figures only. Exported masks preserve the native geometry and are re-read for verification.
 
-No actual LMD instrument or laser is controlled. An empty final mask is
-reported explicitly (final_mask_nonempty=false); success means computation
-completed, not instrument suitability. Material area is geometric only,
-not protein yield or mass. Inspect morphology, registration, native geometry,
-and instrument-compatible import/calibration before physical extraction.
+## Spectral maps in W3 and W4
+
+The normalized negative second derivative is computed from the W2 preprocessed absorbance cache:
+
+```math
+D_{1630}(x,y)=-\frac{A''_{1626}(x,y)+A''_{1630}(x,y)+A''_{1634}(x,y)}{3}
+```
+
+```math
+D_{\mathrm{norm}}(x,y)=\frac{D_{1630}(x,y)}{\int_{1600}^{1700}A(x,y,\tilde{\nu})\,d\tilde{\nu}}
+```
+
+The closest measured bands are used. W3 defaults to Savitzky–Golay window 11, order 3 and positive Amide I area with interpolated integration endpoints. W4 defaults to window 9, order 3, signed nonzero Amide I area and nearest measured integration endpoints. These are deliberately distinct workflow defaults; match the settings when comparing derivative values quantitatively. The red/blue diverging color scale indicates positive/negative derivative values, not verified biological labels. No baseline correction is repeated.
+
+## Run the workflows
+
+From the repository root, copy and edit the templates with your actual paths. All four modules support `--config-json` (alias `--config`) and `--check-inputs`. A check-only run does not publish analysis results.
+
+```bash
+# W1: tissue preparation
+python -m spatialmirif.workflows.MIRPredictions.MIRTissuePreparation --config-json config_W1.jsonc
+
+# W2: inference and reconstruction
+python -m spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction --config-json config_W2.jsonc
+
+# W3: OPTIONAL spectral inspection
+python -m spatialmirif.workflows.MIRPredictions.MIRPlaqueTileAnalysis --config-json config_W3.jsonc
+
+# W4: LMD masks, directly from W1/W2
+python -m spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask --config-json config_W4.jsonc
+```
+
+### Python API
+
+Each workflow can be run separately. Before each call, populate its configuration with the actual output filenames from its dependencies.
+
+```python
+from spatialmirif.workflows.MIRPredictions.MIRTissuePreparation import MIRTissuePreparation
+from spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction import MIRWholeTissuePrediction
+from spatialmirif.workflows.MIRPredictions.MIRPlaqueTileAnalysis import MIRPlaqueTileAnalysis
+from spatialmirif.workflows.MIRPredictions.MIRLMDExtractionMask import MIRLMDExtractionMask
+
+w1 = MIRTissuePreparation.RunFromConfig("config_W1.jsonc")
+# W2 config points to W1 outputs and original MIR/model files.
+w2 = MIRWholeTissuePrediction.RunFromConfig("config_W2.jsonc")
+print(w2["archive_dir"], w2["reconstruction_dir"])
+
+# Optional: W3 config points directly to W1/W2 files.
+# w3 = MIRPlaqueTileAnalysis.RunFromConfig("config_W3.jsonc")
+
+# W4 config points directly to W1/W2 files.
+w4 = MIRLMDExtractionMask.RunFromConfig("config_W4.jsonc")
+print(w4["final_lmd_mask"])
+```
+
+## Reconstruction and reruns
+
+To change reconstruction methods, Hann alpha/floor or W2 display settings, reuse a completed prediction archive:
+
+```bash
+python -m spatialmirif.workflows.MIRPredictions.MIRWholeTissuePrediction --config-json config_W2.jsonc --reconstruct-archive /path/to/complete_archive
+```
+
+Or call `MIRWholeTissuePrediction.ReconstructFromConfig(archive_dir, config_json)` from Python. No new neural-network inference or spectral preprocessing is performed. Older archives may require reading the original four ratio bands to recover a full measured-field display; if those files are unavailable, the existing eligible-domain ratio is used instead.
+
+| Change | Required action |
+| --- | --- |
+| W1 tissue mask or acquisition/model/stride | New W2 inference; regenerate any downstream analysis |
+| Hann alpha/floor or spatial aggregation | W2 reconstruction only; regenerate desired downstream analysis |
+| W3 threshold, radius or tile selection | W3 only, using the same probability image |
+| W4 threshold, radius, dilation, erosion or final area | W4 only, using the same Hann probability image |
+
+Retain completed W1/W2 outputs and select them explicitly in later configurations. Check source hashes, sample identifiers and completion status; do not combine files from unrelated runs.
+
+## Interpretation and limitations
+
+Outputs are model predictions and candidate extraction regions, not biological ground-truth annotations. W3 is descriptive spectral analysis rather than IF-based validation. Reported material areas are geometric, not protein yields. W4 does not operate a laser or produce an instrument-ready cutting program. Inspect the mask, tissue suitability, native geometry, registration and instrument import/calibration before physical LMD. An empty final mask is reported explicitly.
+
+[Back to overview](#workflow-overview)
