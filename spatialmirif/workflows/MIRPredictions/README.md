@@ -66,7 +66,7 @@ Creates a spatial mask of tissue eligible for subsequent inference:
 1. Normalize the MIR reference image, smooth in physical units, apply Otsu or a manual normalized threshold, remove small components, close gaps and fill small holes.
 2. Apply optional manual tissue additions.
 3. Exclude the tissue border (default 30 µm), including image edges.
-4. Apply manual exclusions inside the remaining allowed tissue; the outside/border is locked and cannot be selected in the exclusion editor.
+4. Apply manual exclusions inside the remaining allowed tissue; the outside/border is locked against changes. Drawing may start outside the tissue and cross the boundary, but only eligible pixels are changed.
 5. Reject nonfinite reference-image pixels and preserve native image geometry.
 
 ### Input and output files
@@ -114,8 +114,8 @@ a different automatic detection recipe or for additions beyond this domain.
 The saved parameter values take precedence in revision mode. The OpenCV controls
 remain the same: use the addition editor to restore selected pixels, then the
 exclusion editor to remove selected pixels. In load mode, provide binary masks
-of the intended changes, not complete replacement masks. Changes outside the
-allowed domain are clipped. Revision QC shows the previous tissue, editing
+of the intended changes, not complete replacement masks. Drawing may begin anywhere (including already excluded tissue); selection outlines
+remain visible across the boundary, but changes outside the allowed domain are clipped. Revision QC shows the previous tissue, editing
 domain, restored and removed pixels and the new final tissue. The same four
 output filenames and W2 metadata contract are retained; revision metadata records
 the parent hashes and pixel counts. A fresh directory preserves the previous result.

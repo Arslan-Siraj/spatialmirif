@@ -88,6 +88,32 @@ def test_editor_locks_outside_and_clips_crossing_shapes(monkeypatch):
     cv.events=['b',[(1,10,10),(4,18,18)],'u','s']
     mask=edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.))
     assert not mask.any()
+    # MIR enables unrestricted geometry, but the committed mask stays locked.
+    cv.events=['b',[(1,1,1),(4,9,9)],'s']
+    mask=edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.),
+                                 allow_start_outside=True)
+    expected=np.zeros_like(domain);expected[5:10,5:10]=True
+    np.testing.assert_array_equal(mask,expected)
+    cv.events=['b',[(1,1,1),(4,3,3)],'s']
+    mask=edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.),
+                                 allow_start_outside=True)
+    assert not mask.any()
+    # Use an axis-aligned polygon with all vertices outside the eligible island.
+    # This deterministic mock implements fillPoly for the rectangle used here.
+    def fill_poly(a,vertices,value):
+        v=np.asarray(vertices[0]);lo=v.min(0);hi=v.max(0)
+        a[lo[1]:hi[1]+1,lo[0]:hi[0]+1]=value
+    cv.fillPoly=fill_poly
+    cv.events=['p',[(1,1,1),(1,18,1),(1,18,18),(1,1,18)],'\r','s']
+    mask,shapes=edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.),
+                                         allow_start_outside=True,return_shapes=True)
+    np.testing.assert_array_equal(mask,domain)
+    assert len(shapes)==1 and shapes[0]['points_xy'][0]==[1,1]
+    # Freehand also starts outside and clips to the same eligible island.
+    cv.events=['f',[(1,1,1),(0,18,1),(0,18,18),(4,1,18)],'s']
+    mask=edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.),
+                                 allow_start_outside=True)
+    np.testing.assert_array_equal(mask,domain)
     cv.events=['q']
     with pytest.raises(RuntimeError):
         edit_spatial_exclusions(image,selectable_mask=domain,display_limits=(0.,1.))

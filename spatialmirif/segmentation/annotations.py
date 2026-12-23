@@ -456,7 +456,8 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                             mode='freehand', title='Manual spatial exclusions',
                             return_shapes=False, selectable_mask=None,
                             boundary_mask=None, display_limits=None,
-                            edit_color=(0, 0, 255), undo_limit=None):
+                            edit_color=(0, 0, 255), undo_limit=None,
+                            allow_start_outside=False):
     """Interactive original S1_N3 spatial-exclusion editor (freehand/box/polygon).
 
     This editor deliberately has DIFFERENT controls from tissue additions:
@@ -468,6 +469,9 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
 
     When selectable_mask is provided, its exterior is locked and red.
     Shapes crossing the border are clipped; reset/undo affect only editable pixels.
+    With allow_start_outside=True, drawing may begin anywhere, including locked
+    pixels. Pending outlines remain visible outside the domain; committed masks
+    are still clipped to selectable_mask.
     The original image pixels are used for display only. This returns
     an annotation mask; files are written only by get_or_draw_annotation AFTER
     the user explicitly presses S. Cancelling preserves all saved files.
@@ -604,7 +608,8 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
 
         state['cursor'] = original_xy(x, y)
         sx, sy = state['cursor']
-        if event == cv2.EVENT_LBUTTONDOWN and not selectable[sy,sx] and not state['points']:
+        if (not allow_start_outside and event == cv2.EVENT_LBUTTONDOWN
+                and not selectable[sy,sx] and not state['points']):
             return
         if state['mode'] == 'polygon':
             if event == cv2.EVENT_LBUTTONDOWN:
@@ -668,7 +673,8 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
             highlighted[shown_mask > 0] = edit_color
             alpha = .5 if selectable_mask is not None else .35
             preview = cv2.addWeighted(preview, 1-alpha, highlighted, alpha, 0)
-            fixed_pixels = preview[locked_view].copy()
+            if not allow_start_outside:
+                fixed_pixels = preview[locked_view].copy()
             if state['points']:
                 pts = screen_poly(state['points'])
                 if len(pts) >= 2:
@@ -679,7 +685,8 @@ def edit_spatial_exclusions(image, *, starting_mask=None, starting_shapes=None,
                 elif state['mode'] == 'box' and state['drawing'] and state['cursor']:
                     cv2.rectangle(preview, tuple(screen_poly([state['start']])[0]),
                                   tuple(screen_poly([state['cursor']])[0]), (0,255,255), 2)
-            preview[locked_view] = fixed_pixels
+            if not allow_start_outside:
+                preview[locked_view] = fixed_pixels
             legend = ('Dark red=locked; yellow=added' if edit_color==(0,255,255) else 'Dark red=locked; bright red=manual') if selectable_mask is not None else ('Yellow=added' if edit_color==(0,255,255) else 'Red=excluded')
             cv2.putText(preview, f"Mode: {state['mode'].upper()} | Zoom: {scale/fit:.1f}x | {legend}",
                         (12, 26), cv2.FONT_HERSHEY_SIMPLEX, .6, (0,240,255), 2)

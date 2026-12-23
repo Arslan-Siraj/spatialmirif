@@ -185,7 +185,7 @@ def _edit(image, boundary, initial, *, sample, kind, display_limits, selectable_
     return edit_spatial_exclusions(image,starting_mask=initial,return_shapes=True,
         selectable_mask=selectable_domain if selectable_domain is not None else (boundary if kind=='exclude' else None),boundary_mask=boundary,
         display_limits=display_limits,edit_color=(0,0,255) if kind=='exclude' else (0,255,255),
-        undo_limit=20,title=f'{sample} — MIR 1650 {kind}')
+        undo_limit=20,allow_start_outside=True,title=f'{sample} — MIR 1650 {kind}')
 
 # Keys in both legacy notebook and package W1 metadata.
 _RECIPE_KEYS = {
