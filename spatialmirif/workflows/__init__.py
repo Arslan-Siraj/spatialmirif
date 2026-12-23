@@ -1,10 +1,19 @@
-"""Reproducible section-level and multi-section workflows."""
+"""Reproducible MIR–IF dataset preparation and MIR prediction workflows."""
 
-from .IFPositivePlaqueDetection import IFPositivePlaqueDetection
-from .MIRIFAlignmentQC import MIRIFAlignmentQCWorkflow
-from .MIRPatchDataset import MIRPatchDataset
-from .MIRHyperspectralDataset import MIRHyperspectralDataset
-from .MIRPatchSpectralPreprocessing import MIRPatchSpectralPreprocessing
-from .MIRMLDatasetPreparation import MIRMLDatasetPreparation
+from .MIRIFDatasetPreparation import (
+    MIRIFAlignmentQCWorkflow,
+    IFPositivePlaqueDetection,
+    MIRPatchDataset,
+    MIRHyperspectralDataset,
+    MIRPatchSpectralPreprocessing,
+    MIRMLDatasetPreparation,
+)
 
-__all__ = ["IFPositivePlaqueDetection", "MIRIFAlignmentQCWorkflow", "MIRPatchDataset", "MIRHyperspectralDataset", "MIRPatchSpectralPreprocessing", "MIRMLDatasetPreparation"]
+__all__ = [
+    "MIRIFAlignmentQCWorkflow",
+    "IFPositivePlaqueDetection",
+    "MIRPatchDataset",
+    "MIRHyperspectralDataset",
+    "MIRPatchSpectralPreprocessing",
+    "MIRMLDatasetPreparation",
+]
