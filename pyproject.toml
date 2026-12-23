@@ -16,6 +16,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+inference = [
+    "torch>=2.0",
+    "joblib>=1.3",
+    "tqdm>=4.66",
+]
 segmentation = [
     "opencv-python>=4.10",
 ]
@@ -38,3 +43,4 @@ testpaths = ["tests"]
 "spatialmirif.workflows" = ["README.md"]
 "spatialmirif.workflows.MIRIFDatasetPreparation" = ["README.md", "configs/*.json", "configs/*.jsonc"]
 "spatialmirif.workflows.MIRPredictions" = ["README.md", "configs/*.json", "configs/*.jsonc"]
+"spatialmirif.workflows.MIRIFValidation" = ["README.md", "configs/*.json", "configs/*.jsonc"]

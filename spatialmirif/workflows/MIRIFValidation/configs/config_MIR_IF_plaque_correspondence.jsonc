@@ -1,0 +1,135 @@
+// See README for file origins. Relative paths resolve from this file.
+// New: supply original data/model files; reuse: supply archive paths or files_json.
+{
+  "$schema_version": 1,
+  "sample_name": "S3_N3",
+  // new: run inference; reuse: load verified saved probabilities and spectra.
+  "prediction_mode": "new",
+  // Original acquisition, IF-derived reference files and trusted training artifacts.
+  "paths": {
+    "mir_zarr": "/REPLACE/mir_zarr.zarr",
+    "mir_info": "/REPLACE/mir_info.txt",
+    "mir_reference_nrrd": "/REPLACE/mir_reference_nrrd.nrrd",
+    // Native IF image actually used in dataset W2/W3, before resampling.
+    "if_display_nrrd": "/REPLACE/if_display_nrrd.nrrd",
+    // W2 accepted original IDs, optional but recommended for exact contours.
+    "if_native_ids_nrrd": null,
+    // W2 native analysis tissue; optional but recommended for exact tile grid.
+    "if_native_tissue_nrrd": null,
+    // W3 accepted original IF IDs projected onto MIR.
+    "if_mir_ids_nrrd": "/REPLACE/if_mir_ids_nrrd.nrrd",
+    // W3 eligible tissue before candidate protection, after manual exclusions.
+    "if_mir_tissue_nrrd": "/REPLACE/if_mir_tissue_nrrd.nrrd",
+    // W3 measured spectral pixels; intersected with projected tissue.
+    "measured_mask_nrrd": "/REPLACE/measured_mask_nrrd.nrrd",
+    // Optional: exclude uncertain regions from background reference selection only.
+    "protected_regions_nrrd": null,
+    "model_definition_py": "/REPLACE/model_definition_py.py",
+    "model_wavenumbers_npy": "/REPLACE/model_wavenumbers_npy.npy",
+    // Original training baseline and smoothing recipe; not validation data parameters.
+    "preprocessing_metadata_json": "/REPLACE/preprocessing_metadata_json.json",
+    // Individual fold checkpoints. All selected models receive equal ensemble weight.
+    "checkpoints": [
+      "/REPLACE/fold_01/best_model.pt",
+      "/REPLACE/fold_02/best_model.pt",
+      "/REPLACE/fold_03/best_model.pt",
+      "/REPLACE/fold_04/best_model.pt",
+      "/REPLACE/fold_05/best_model.pt"
+    ],
+    "output_root": "/REPLACE/MIRIFValidation"
+  },
+  // In reuse mode supply one saved files_json, or each archive path individually.
+  "reuse": {
+    "files_json": null,
+    "manifest_json": null,
+    "status_json": null,
+    "native_reference_nrrd": null,
+    "eligibility_npy": null,
+    "context_valid_npy": null,
+    "patch_probabilities_npy": null,
+    "patch_coordinates_npy": null,
+    "wavenumbers_npy": null,
+    "preprocessed_cache_npy": null,
+    "ratio_nrrd": null
+  },
+  // Lazy Zarr read plan and CPU preprocessing workers; device auto selects available CUDA or CPU.
+  "inference": {
+    "model_class": "CapsuleAttentionUNet",
+    // Set true only for your own validated executable architecture and checkpoints.
+    "trusted_model_files": false,
+    "device": "auto",
+    "patch_size": 16,
+    "channels": 213,
+    "expected_pixel_size_um": 4.338395,
+    "stride": 8,
+    "batch_size": 64,
+    "cpu_workers": 8,
+    "row_block": 64,
+    "preprocess_batch": 256,
+    "preprocess_group": 8192,
+    "max_read_pixels": 32768,
+    "parity_check": true,
+    "check_octavvs_parity": true
+  },
+  // One method per run. Hann uses the floored outer Hann window raised to alpha.
+  "reconstruction": {
+    "method": "hann",
+    // Only affects Max. Ensemble then spatial is more conservative.
+    "max_order": "ensemble_then_spatial",
+    "hann_alpha": 0.5,
+    "hann_floor": 0.001,
+    "threshold": 0.7,
+    "min_plaque_radius_um": 5.0,
+    // Connected components on native MIR: 4 or 8 neighbors.
+    "connectivity": 4,
+    // Verify all archive checksums; recommended for reproducibility.
+    "verify_archive": true
+  },
+  // Global matching and background sampling settings; distances in native MIR pixels.
+  "analysis": {
+    "min_reference_recovery": 0.5,
+    "min_match_iou": 0.1,
+    // Expected native IF spacing; null disables this specific spacing check.
+    "if_pixel_size_um": 4.863,
+    "background_score_max": 0.15,
+    "background_radius_px": 3,
+    "background_count": 10,
+    "background_min_distance_px": 5,
+    "background_center_separation_px": 11,
+    "derivative_window": 11,
+    "derivative_polyorder": 3,
+    "neg2_block_rows": 32,
+    "neg2_display_percentile": 99.0,
+    "neg2_vlim": null,
+    "neg2_min_amide_area": 1e-12
+  },
+  // Tile selection and output format do not alter whole-section inference.
+  "reports": {
+    // all, random (up to 3 left/center/right), or ids with explicit tile_ids.
+    "tile_selection": "all",
+    "tile_size": 160,
+    "min_tissue_fraction": 0.05,
+    "tile_ids": [],
+    "random_seed": 42,
+    "objects_per_page": 8,
+    // pdf: multipage reports per tile; png: one image per page; both: both.
+    "format": "pdf",
+    // Auxiliary raw display bitmaps, spectral arrays and object/edge CSVs.
+    "save_detail_files": false,
+    // Save reconstructed probability, retained/small masks and derivative map.
+    "save_nrrd": true,
+    "show_figures": false,
+    "dpi": 300,
+    "ratio_limits": [
+      0.734044,
+      0.934044
+    ],
+    "ratio_gamma": 0.75,
+    "if_contrast_percentiles": [
+      1.0,
+      99.5
+    ],
+    "if_gamma": 1.0,
+    "if_fixed_limits": null
+  }
+}

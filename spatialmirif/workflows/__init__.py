@@ -1,4 +1,4 @@
-"""Reproducible MIR–IF dataset preparation and MIR prediction workflows."""
+"""Reproducible MIR–IF dataset preparation and MIR prediction and MIR–IF validation workflows."""
 
 from .MIRIFDatasetPreparation import (
     MIRIFAlignmentQCWorkflow,
@@ -9,7 +9,10 @@ from .MIRIFDatasetPreparation import (
     MIRMLDatasetPreparation,
 )
 
+from .MIRIFValidation import MIRIFPlaqueCorrespondence
+
 __all__ = [
+    "MIRIFPlaqueCorrespondence",
     "MIRIFAlignmentQCWorkflow",
     "IFPositivePlaqueDetection",
     "MIRPatchDataset",

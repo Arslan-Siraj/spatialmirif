@@ -82,6 +82,7 @@ def test_dataset_public_api(module, entry):
         "MIRPredictions",
         list(PREDICTIONS.values()),
     ),
+    ("MIRIFValidation", ["config_MIR_IF_plaque_correspondence.jsonc"]),
 ])
 def test_packaged_configuration_templates(family, templates):
 
@@ -135,3 +136,9 @@ def test_module_cli_help():
 
     assert result.returncode == 0, result.stderr
     assert "--config-json" in result.stdout
+
+def test_validation_public_api():
+    from spatialmirif.workflows import MIRIFPlaqueCorrespondence
+    from spatialmirif.workflows.MIRIFValidation import MIRIFPlaqueCorrespondence as family
+    assert family is MIRIFPlaqueCorrespondence
+    assert callable(family.RunFromConfig)
